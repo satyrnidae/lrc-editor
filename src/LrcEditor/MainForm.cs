@@ -13,11 +13,14 @@ public sealed class MainForm : Form
     private const string SONG_FILTER = "Audio files|*.mp3;*.flac;*.m4a;*.ogg;*.wav|All files|*.*";
     private const string PROJECT_FILTER = "Lyric project|*.lyricproj";
     private const string LRC_FILTER = "LRC lyrics|*.lrc";
+    private const double SIXTY_FOURTH_BEATS = 0.0625;
+    private const double THIRTY_SECOND_BEATS = 0.125;
     private const double SIXTEENTH_BEATS = 0.25;
     private const double EIGHTH_BEATS = 0.5;
     private const double QUARTER_NOTE_BEATS = 1;
     private const long PEAKS_PER_SECOND = 200;
-    private const int DEFAULT_DIVISION_INDEX = 1;
+    // Auto, the first entry of the Grid list.
+    private const int DEFAULT_DIVISION_INDEX = 0;
 
     private readonly LyricDocument _document = new();
     private readonly PlaybackController _playback = new();
@@ -41,6 +44,10 @@ public sealed class MainForm : Form
 
     // The extracted vocals of the open song, kept so that the Vocals toggle extracts only once per song.
     private float[]? _vocalSamples;
+    private PeakData? _vocalPeaks;
+
+    // The waveform of the song. While the vocals play, the waveform pane shows _vocalPeaks in its place.
+    private PeakData? _songPeaks;
     private CancellationTokenSource? _vocalsCts;
     private double _vocalsProgress;
     private string? _vocalsError;
@@ -195,10 +202,19 @@ public sealed class MainForm : Form
         _divisionCombo.DropDownStyle = ComboBoxStyle.DropDownList;
         _divisionCombo.AutoSize = false;
         _divisionCombo.Width = 80;
-        _divisionCombo.Items.AddRange("1 beat", "1/2 beat", "1/4 beat");
+        // Auto, then note values for a quarter-note beat in the order of GridSettings.DIVISIONS. The waveform draws
+        // lines at the chosen value, and Snap uses it. Auto follows the waveform zoom.
+        _divisionCombo.Items.AddRange("Auto", "1/4", "1/8", "1/16", "1/32", "1/64");
         _divisionCombo.SelectedIndex = DEFAULT_DIVISION_INDEX;
-        _divisionCombo.SelectedIndexChanged += (_, _) => GridSettingChanged();
+        _divisionCombo.SelectedIndexChanged += (_, _) =>
+        {
+            // A project load also changes the list, so the waveform follows the list and not only the user.
+            _waveform.Division = Division;
+            GridSettingChanged();
+        };
         toolbar.Items.Add(_divisionCombo);
+        // The first selection happens before the handler exists, so the waveform takes the default here.
+        _waveform.Division = Division;
         toolbar.Items.Add(new ToolStripSeparator());
         toolbar.Items.Add(new ToolStripLabel("BPM"));
         _bpmInput.Minimum = (decimal)GridSettings.MIN_BPM;
@@ -255,7 +271,11 @@ public sealed class MainForm : Form
             Dock = DockStyle.Fill, GripStyle = ToolStripGripStyle.Hidden, Padding = new Padding(4, 2, 4, 2),
             ShowItemToolTips = false,
         };
-        transport.Items.Add(MakeToolButton("|<", () => _playback.Seek(0)));
+        transport.Items.Add(MakeToolButton("|<", () =>
+        {
+            _playback.Seek(0);
+            ShowPlayhead();
+        }));
         AddStepButton(transport, _barBackButton, "< Bar", () => StepGrid(false, _signature.Beats));
         AddStepButton(transport, _stepBackButton, "< 1/16", () => StepGrid(false, SIXTEENTH_BEATS));
         AddStepButton(transport, _eighthBackButton, "< 1/8", () => StepGrid(false, EIGHTH_BEATS));
@@ -267,13 +287,22 @@ public sealed class MainForm : Form
         _playButton.Width = 50;
         _playButton.Click += (_, _) => TogglePlay();
         transport.Items.Add(_playButton);
-        transport.Items.Add(MakeToolButton("Stop", () => { _playback.Stop(); UpdatePlayButton(); }));
+        transport.Items.Add(MakeToolButton("Stop", () =>
+        {
+            _playback.Stop();
+            UpdatePlayButton();
+            ShowPlayhead();
+        }));
         transport.Items.Add(new ToolStripSeparator());
         AddStepButton(transport, _beatForwardButton, "1/4 >", () => StepGrid(true, QUARTER_NOTE_BEATS));
         AddStepButton(transport, _eighthForwardButton, "1/8 >", () => StepGrid(true, EIGHTH_BEATS));
         AddStepButton(transport, _stepForwardButton, "1/16 >", () => StepGrid(true, SIXTEENTH_BEATS));
         AddStepButton(transport, _barForwardButton, "Bar >", () => StepGrid(true, _signature.Beats));
-        transport.Items.Add(MakeToolButton(">|", () => _playback.Seek(_playback.DurationMs)));
+        transport.Items.Add(MakeToolButton(">|", () =>
+        {
+            _playback.Seek(_playback.DurationMs);
+            ShowPlayhead();
+        }));
         var rightSpacer = MakeSpacer();
         transport.Items.Add(rightSpacer);
         transport.Items.Add(new ToolStripSeparator());
@@ -282,12 +311,13 @@ public sealed class MainForm : Form
         transport.Items.Add(_timeLabel);
         transport.Items.Add(new ToolStripSeparator());
         transport.Items.Add(new ToolStripLabel("Vol"));
-        var volume = new TrackBar
+        var volume = new ToolSlider
         {
-            Minimum = 0, Maximum = 100, Value = 100, TickStyle = TickStyle.None, AutoSize = false, Height = 22,
+            Minimum = 0, Maximum = 100, Value = 100, Height = 22, RoundThumb = true, FillColor = SystemColors.Highlight,
         };
         volume.ValueChanged += (_, _) => _playback.Volume = volume.Value / 100f;
         transport.Items.Add(new ToolStripControlHost(volume) { AutoSize = false, Width = 120 });
+        AddSpeedSlider(transport);
         // Two empty items, before and after the transport buttons, put the buttons in the middle and the time and
         // volume at the right end. Their widths change with the toolbar width. The Vocals toggle sits at the left
         // end, before the left spacer.
@@ -348,6 +378,36 @@ public sealed class MainForm : Form
     /// would overlap the right items, the middle items move left. If the items do not fit at all, both spacers are 0
     /// and the overflow menu takes the rest.
     /// </summary>
+    /// <summary>
+    /// Adds the speed slider. It snaps to the PlaybackSpeed steps. The label has a fixed width, so that a new speed
+    /// does not move the other items.
+    /// </summary>
+    private void AddSpeedSlider(ToolStrip transport)
+    {
+        transport.Items.Add(new ToolStripSeparator());
+        transport.Items.Add(new ToolStripLabel("Speed") { ToolTipText = "Playback speed. The pitch stays the same." });
+        var speed = new ToolSlider
+        {
+            Minimum = 0, Maximum = PlaybackSpeed.Steps.Count - 1, Value = PlaybackSpeed.NORMAL_INDEX, Height = 22,
+        };
+        var label = new ToolStripLabel(PlaybackSpeed.Label(1)) { AutoSize = false, Width = 40 };
+        speed.ValueChanged += (_, _) =>
+        {
+            var wanted = PlaybackSpeed.Steps[speed.Value];
+            _playback.Speed = wanted;
+            if (!PlaybackSpeed.Same(_playback.Speed, wanted))
+            {
+                // The output did not open at the new speed. The slider goes back to the speed that plays.
+                speed.Value = PlaybackSpeed.Steps.ToList().IndexOf(_playback.Speed);
+                _status.ShowMessage($"Cannot play at {PlaybackSpeed.Label(wanted)}.");
+                return;
+            }
+            label.Text = PlaybackSpeed.Label(wanted);
+        };
+        transport.Items.Add(new ToolStripControlHost(speed) { AutoSize = false, Width = 70 });
+        transport.Items.Add(label);
+    }
+
     private static void LayoutTransport(ToolStrip strip, ToolStripItem leftSpacer, ToolStripItem rightSpacer)
     {
         int head = 0, middle = 0, tail = 0;
@@ -534,7 +594,7 @@ public sealed class MainForm : Form
         if (_grid.IsCurrentCellInEditMode) _grid.EndEdit();
         var position = _playback.PositionMs;
         if (_snapCheck.Checked && _beatGrid is not null)
-            position = Quantizer.Snap(position, _beatGrid, Division, _playback.DurationMs);
+            position = Quantizer.Snap(position, _beatGrid, SnapDivision, _playback.DurationMs);
         _pendingSelect = _document.Add(position);
         _pendingEdit = true;
     }
@@ -587,7 +647,12 @@ public sealed class MainForm : Form
 
     // ---- Beat grid ----
 
-    private double Division => GridSettings.DIVISIONS[Math.Max(0, _divisionCombo.SelectedIndex)];
+    /// <summary>The Grid list value as stored in a project: a size in beats, or GridSettings.AUTO_DIVISION.</summary>
+    private double Division => _divisionCombo.SelectedIndex <= 0 ? GridSettings.AUTO_DIVISION
+        : GridSettings.DIVISIONS[_divisionCombo.SelectedIndex - 1];
+
+    /// <summary>The size in beats that Snap uses. For Auto it is the size that the waveform shows now.</summary>
+    private double SnapDivision => _waveform.EffectiveDivision;
 
     /// <summary>
     /// Two or more selected rows snap at once. With one row or none, a dialog offers the selected line or all lines.
@@ -620,7 +685,7 @@ public sealed class MainForm : Form
     private void SnapRows(IReadOnlyCollection<int> rows)
     {
         if (_beatGrid is null || rows.Count == 0) return;
-        var moved = Quantizer.Apply(_document, rows, _beatGrid, Division, _playback.DurationMs);
+        var moved = Quantizer.Apply(_document, rows, _beatGrid, SnapDivision, _playback.DurationMs);
         if (moved.Count > 0) _pendingSelect = moved[0];
     }
 
@@ -645,7 +710,18 @@ public sealed class MainForm : Form
         if (_beatGrid is null || !_playback.IsLoaded) return;
         if (_grid.IsCurrentCellInEditMode) _grid.EndEdit();
         var target = _stepper.Step(_playback.PositionMs, _beatGrid, division, forward, _playback.DurationMs);
-        if (target is { } ms) _playback.Seek(ms);
+        if (target is not { } ms) return;
+        _playback.Seek(ms);
+        ShowPlayhead();
+    }
+
+    /// <summary>
+    /// Pages a zoomed waveform to the playhead after a transport control, also if the user scrolled the view away.
+    /// </summary>
+    private void ShowPlayhead()
+    {
+        _waveform.PositionMs = _playback.PositionMs;
+        _waveform.ShowPlayhead();
     }
 
     private void OnBpmChanged()
@@ -766,7 +842,8 @@ public sealed class MainForm : Form
         _updatingGridControls = true;
         try
         {
-            _divisionCombo.SelectedIndex = Array.IndexOf(GridSettings.DIVISIONS, settings.Division);
+            _divisionCombo.SelectedIndex = GridSettings.IsAuto(settings.Division) ? 0
+                : Array.IndexOf(GridSettings.DIVISIONS, settings.Division) + 1;
             _snapCheck.Checked = settings.Snap;
             _signature = settings.Signature;
             _signatureCombo.Text = _signature.ToString();
@@ -824,9 +901,7 @@ public sealed class MainForm : Form
         else
         {
             _playback.Play();
-            // Play can restart from 0. The zoomed view then pages to the playhead, also after the user scrolled away.
-            _waveform.PositionMs = _playback.PositionMs;
-            _waveform.ShowPlayhead();
+            ShowPlayhead();
         }
         UpdatePlayButton();
     }
@@ -861,12 +936,28 @@ public sealed class MainForm : Form
         string.Create(CultureInfo.InvariantCulture, $"{ms / 60000:00}:{ms / 1000 % 60:00}.{ms % 1000:000}");
 
     /// <summary>
-    /// Form hotkeys. Enter adds a line, Delete deletes the selected lines, and Left and Right step the playhead by a
-    /// 1/16 note. They work only if no cell is in edit mode and no text, number or list field has focus.
+    /// Form hotkeys. Enter adds a line, and Delete deletes the selected lines. Left and Right step the playhead by a
+    /// 1/8 note. Ctrl+Left and Ctrl+Right step by a 1/4 note, Shift+Left and Shift+Right by a 1/16 note, and
+    /// Ctrl+Shift+Left and Ctrl+Shift+Right by a 1/32 note, and Alt+Shift+Left and Alt+Shift+Right by a 1/64 note.
+    /// They work only if no cell is in edit mode and no text, number or list field has focus. In that case the arrow
+    /// keys do not move the table selection.
     /// </summary>
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
-        if (keyData is Keys.Enter or Keys.Delete or Keys.Left or Keys.Right && HotkeysAllowed())
+        var key = keyData & Keys.KeyCode;
+        var modifiers = keyData & Keys.Modifiers;
+        double? step = key is Keys.Left or Keys.Right
+            ? modifiers switch
+            {
+                Keys.None => EIGHTH_BEATS,
+                Keys.Shift => SIXTEENTH_BEATS,
+                Keys.Control => QUARTER_NOTE_BEATS,
+                Keys.Control | Keys.Shift => THIRTY_SECOND_BEATS,
+                Keys.Alt | Keys.Shift => SIXTY_FOURTH_BEATS,
+                _ => null,
+            }
+            : null;
+        if ((keyData is Keys.Enter or Keys.Delete || step is not null) && HotkeysAllowed())
         {
             switch (keyData)
             {
@@ -877,7 +968,7 @@ public sealed class MainForm : Form
                     DeleteLines();
                     break;
                 default:
-                    StepGrid(keyData == Keys.Right, SIXTEENTH_BEATS);
+                    StepGrid(key == Keys.Right, step!.Value);
                     break;
             }
             return true;
@@ -890,7 +981,7 @@ public sealed class MainForm : Form
         Control focused = this;
         while (focused is ContainerControl { ActiveControl: { } inner }) focused = inner;
         for (var c = focused; c is not null; c = c.Parent)
-            if (c is TextBoxBase or UpDownBase or ComboBox or TrackBar) return false;
+            if (c is TextBoxBase or UpDownBase or ComboBox or TrackBar or ToolSlider) return false;
         return true;
     }
 
@@ -919,6 +1010,7 @@ public sealed class MainForm : Form
         var cts = new CancellationTokenSource();
         _peakCts = cts;
         var path = _songPath;
+        _songPeaks = null;
         _waveform.Peaks = null;
         _waveform.Progress = 0;
         var progress = new Progress<double>(p => { if (!cts.IsCancellationRequested) _waveform.Progress = p; });
@@ -940,7 +1032,8 @@ public sealed class MainForm : Form
             }
             _waveform.Progress = null;
             if (!t.IsCompletedSuccessfully) return;
-            _waveform.Peaks = t.Result.Peaks;
+            _songPeaks = t.Result.Peaks;
+            ShowPeaks();
             _playback.UseExactCopy(t.Result.Copy);
         }, TaskScheduler.FromCurrentSynchronizationContext());
     }
@@ -949,7 +1042,8 @@ public sealed class MainForm : Form
 
     private void OpenSongDialog()
     {
-        if (!ConfirmStopPlayback("Opening a song stops playback.")) return;
+        // Open Song closes the current project, so the save prompt comes before the file picker.
+        if (!ConfirmStopPlayback("Opening a song stops playback.") || !ConfirmDiscard()) return;
         using var dlg = new OpenFileDialog();
         dlg.Filter = SONG_FILTER;
         dlg.Title = "Open song";
@@ -957,12 +1051,18 @@ public sealed class MainForm : Form
     }
 
     /// <summary>
-    /// Opens a song chosen by the user (not through a project). An empty table is filled from the song's unsynced
-    /// lyrics tag at 0:00.00. Edit > Whisper > Generate Timings guesses the times.
+    /// Opens a song chosen by the user (not through a project). The current project closes: its lines, tags and path
+    /// go away. The empty table is filled from the song's unsynced lyrics tag at 0:00.00. Edit > Whisper > Generate
+    /// Timings guesses the times. If the song does not open, the current project stays.
     /// </summary>
     private void OpenSongFromUser(string path)
     {
-        if (!OpenSong(path) || _document.Lines.Count > 0) return;
+        if (!OpenSong(path)) return;
+        _projectPath = null;
+        _document.Clear();
+        // Clear marks the document as changed. A new song with no lines yet has nothing to save.
+        _dirty = false;
+        UpdateTitle();
         var lyrics = SongTags.ReadLyrics(path);
         if (lyrics is null) return;
         if (LyricText.HasTimestamps(lyrics))
@@ -990,6 +1090,7 @@ public sealed class MainForm : Form
         _alignCts?.Cancel();
         _alignCts = null;
         _vocalSamples = null;
+        _vocalPeaks = null;
         _vocalsCheck.Checked = false;
         _vocalsCheck.Enabled = true;
         if (_downloadCts is null) _status.Clear();
@@ -1027,6 +1128,8 @@ public sealed class MainForm : Form
         _vocalsCts?.Cancel();
         _vocalsCts = null;
         _vocalSamples = null;
+        _vocalPeaks = null;
+        _songPeaks = null;
         _vocalsError = null;
         _vocalsCheck.Checked = false;
         _vocalsCheck.Enabled = false;
@@ -1605,14 +1708,19 @@ public sealed class MainForm : Form
     {
         try
         {
-            var samples = await Task.Run(() =>
+            var (samples, peaks) = await Task.Run(() =>
             {
                 using var reader = AudioReader.Open(song);
-                return VocalExtractor.Extract(reader.Samples, progress, cts.Token, reader.TotalFrames);
+                var vocals = VocalExtractor.Extract(reader.Samples, progress, cts.Token, reader.TotalFrames);
+                // The same bucket rate as the song peaks, so that both waveforms have the same detail.
+                var buckets = (int)Math.Clamp(vocals.LongLength * PEAKS_PER_SECOND / VocalExtractor.OUTPUT_RATE + 1, 1,
+                    int.MaxValue);
+                return (vocals, PeakCalculator.FromMono(vocals, buckets));
             }, cts.Token);
             cts.Token.ThrowIfCancellationRequested();
             if (_vocalsCts != cts || IsDisposed) return;
             _vocalSamples = samples;
+            _vocalPeaks = peaks;
         }
         catch (OperationCanceledException)
         {
@@ -1638,6 +1746,7 @@ public sealed class MainForm : Form
         if (!_vocalsCheck.Checked)
         {
             if (_playback.PlaysVocals) _playback.UseVocals(null);
+            ShowPeaks();
             return;
         }
         if (_vocalSamples is { } samples)
@@ -1690,10 +1799,17 @@ public sealed class MainForm : Form
 
     private void PlayVocals(float[] samples)
     {
-        if (_playback.UseVocals(PcmMemoryStream.FromMono(samples, VocalExtractor.OUTPUT_RATE))) return;
+        if (_playback.UseVocals(PcmMemoryStream.FromMono(samples, VocalExtractor.OUTPUT_RATE)))
+        {
+            ShowPeaks();
+            return;
+        }
         _vocalsCheck.Checked = false;
         _status.ShowMessage("Cannot play the extracted vocals.");
     }
+
+    /// <summary>Shows the vocal waveform while the vocals play, and the song waveform otherwise.</summary>
+    private void ShowPeaks() => _waveform.Peaks = _playback.PlaysVocals ? _vocalPeaks ?? _songPeaks : _songPeaks;
 
     private bool ConfirmReplaceTimes()
     {
@@ -1915,8 +2031,9 @@ public sealed class MainForm : Form
     }
 
     /// <summary>
-    /// Asks before an action that stops playback. Open Song and Open Project ask before the file picker. Returns true
-    /// if nothing plays, if the user turned the question off for this run of the app, or if the user goes on.
+    /// Asks before an action that stops playback. Open Song and Open Project ask before the file picker.
+    /// "Stop playback" pauses playback. Returns true if nothing plays, if the user turned the question off for this
+    /// run of the app, or if the user goes on.
     /// </summary>
     private bool ConfirmStopPlayback(string action)
     {
@@ -1934,6 +2051,10 @@ public sealed class MainForm : Form
         };
         if (TaskDialog.ShowDialog(this, page) != stop) return false;
         if (page.Verification.Checked) _skipStopWarning = true;
+        // Playback pauses at once, so that it does not go on behind a file picker or the save prompt. If the user
+        // then cancels the picker or the prompt, the song stays paused at the same position.
+        _playback.Pause();
+        UpdatePlayButton();
         return true;
     }
 

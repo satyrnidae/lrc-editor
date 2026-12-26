@@ -13,6 +13,10 @@ public sealed class WaveformControl : Control
     private static readonly Color PLAYHEAD = Color.White;
     private static readonly Color BEAT_TICK = Color.FromArgb(62, 62, 62);
     private static readonly Color BAR_TICK = Color.FromArgb(115, 115, 115);
+    private static readonly Color SUB_TICK = Color.FromArgb(44, 44, 44);
+
+    // Grid lines between beats closer than this many pixels are not drawn, so a zoomed-out view stays readable.
+    private const double MIN_SUB_SPACING_PX = 4;
 
     /// <summary>Read at each paint, so that a change of the Windows colors shows at the next repaint.</summary>
     private static Color Played => HighlightColors.Played(SystemColors.Highlight);
@@ -89,6 +93,21 @@ public sealed class WaveformControl : Control
 
     [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public BeatGrid? Grid { get => _grid; set { _grid = value; Invalidate(); } }
+
+    /// <summary>
+    /// The grid division in beats, for example 0.25 for 1/16 notes, or GridSettings.AUTO_DIVISION. Lines between
+    /// beats show it.
+    /// </summary>
+    [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public double Division
+    {
+        get;
+        set
+        {
+            field = value;
+            Invalidate();
+        }
+    } = 1;
 
     /// <summary>Non-null shows a decoding bar instead of the waveform.</summary>
     [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -208,9 +227,30 @@ public sealed class WaveformControl : Control
     private void DrawTicks(Graphics g, int w, int h)
     {
         if (_grid is null || _durationMs <= 0) return;
+        DrawSubdivisions(g, w, h);
         using var beatPen = new Pen(BEAT_TICK);
         using var barPen = new Pen(BAR_TICK);
         foreach (var (x, isBar) in WaveformGeometry.TickColumns(_grid.Beats(_durationMs), w, _view))
             g.DrawLine(isBar ? barPen : beatPen, x, 0, x, h);
+    }
+
+    /// <summary>
+    /// The grid size in beats that the waveform shows. For Auto it follows the zoom: the finest size whose lines are
+    /// at least AdaptiveGrid.MIN_SPACING_PX apart. A fixed size stays as it is.
+    /// </summary>
+    [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public double EffectiveDivision =>
+        _grid is null ? GridSettings.IsAuto(Division) ? 1 : Division
+            : AdaptiveGrid.Resolve(Division, _grid.BeatMs, _view.SpanMs, ClientSize.Width);
+
+    private void DrawSubdivisions(Graphics g, int w, int h)
+    {
+        var division = EffectiveDivision;
+        if (_grid is null || division >= 1) return;
+        var spacing = _grid.BeatMs * division * w / Math.Max(1, _view.SpanMs);
+        if (spacing < MIN_SUB_SPACING_PX) return;
+        using var subPen = new Pen(SUB_TICK);
+        var points = _grid.Subdivisions(_durationMs, division).Select(ms => (ms, false));
+        foreach (var (x, _) in WaveformGeometry.TickColumns(points, w, _view)) g.DrawLine(subPen, x, 0, x, h);
     }
 }

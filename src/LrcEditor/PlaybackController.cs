@@ -1,7 +1,7 @@
 // Plays one song through NAudio WaveOut. Position comes from the output device clock, not the read-ahead position.
 // Playback starts on the decoder stream. When an exact in-memory copy of the song is ready, playback moves to it,
 // because decoder seeks in compressed files can land seconds away from the requested time. A vocal preview plays
-// the extracted vocals in place of the song.
+// the extracted vocals in place of the song. A speed other than 1 plays through SoundTouch, which keeps the pitch.
 using LrcEditor.Core;
 using NAudio.Wave;
 
@@ -21,6 +21,10 @@ public sealed class PlaybackController : IDisposable
     private int _expectedStops;
     private float _volume = 1f;
     private MetronomeSampleProvider? _metronome;
+
+    // The tempo stage of the output, or null at speed 1. A seek clears the samples that it holds.
+    private TempoSampleProvider? _stretch;
+    private double _speed = 1;
     private bool _metronomeOn;
     private BeatGrid? _metronomeGrid;
 
@@ -45,6 +49,26 @@ public sealed class PlaybackController : IDisposable
         }
     }
 
+    /// <summary>
+    /// Playback speed, for example 0.5 for half speed. The pitch stays. A change keeps the position and play state.
+    /// </summary>
+    public double Speed
+    {
+        get => _speed;
+        set
+        {
+            if (!double.IsFinite(value) || value <= 0) throw new ArgumentOutOfRangeException(nameof(value));
+            if (PlaybackSpeed.Same(value, _speed)) return;
+            // The position needs the old speed, so it is read before the change.
+            var position = PositionMs;
+            var playing = IsPlaying;
+            var old = _speed;
+            _speed = value;
+            // A new output picks up the speed, and the position counts from the switch.
+            if (_stream is not null && !SwitchTo(_stream, position, playing)) _speed = old;
+        }
+    }
+
     /// <summary>Adds clicks on the beats of <see cref="MetronomeGrid"/> while it plays.</summary>
     public bool MetronomeOn
     {
@@ -66,10 +90,10 @@ public sealed class PlaybackController : IDisposable
         }
     }
 
-    /// <summary>Position in ms, clamped to the duration.</summary>
     /// <summary>A stopped position this close to the duration is the song end.</summary>
     private const long END_TOLERANCE_MS = 50;
 
+    /// <summary>Position in ms, clamped to the duration.</summary>
     public long PositionMs
     {
         get
@@ -78,7 +102,8 @@ public sealed class PlaybackController : IDisposable
             // The device counter resets only on Stop(). After a natural end it keeps counting from its old value,
             // so playback time is measured from _startBytes, the counter value at the last reposition.
             var bytes = Math.Max(0, _output.GetPosition() - _startBytes);
-            var played = bytes * 1000 / _output.OutputWaveFormat.AverageBytesPerSecond;
+            // The device plays output time. At a speed other than 1, one output second holds Speed song seconds.
+            var played = PlaybackSpeed.SongMs(bytes, _output.OutputWaveFormat.AverageBytesPerSecond, _speed);
             return Math.Min(DurationMs, _baseMs + played);
         }
     }
@@ -89,9 +114,10 @@ public sealed class PlaybackController : IDisposable
         var reader = AudioReader.Open(path);
         WaveOut output;
         MetronomeSampleProvider metronome;
+        TempoSampleProvider? stretch;
         try
         {
-            (output, metronome) = CreateOutput(reader.Stream);
+            (output, metronome, stretch) = CreateOutput(reader.Stream);
         }
         catch (Exception ex)
         {
@@ -101,7 +127,7 @@ public sealed class PlaybackController : IDisposable
         Close();
         _reader = reader;
         _stream = reader.Stream;
-        Attach(output, metronome);
+        Attach(output, metronome, stretch);
         _baseMs = 0;
     }
 
@@ -152,30 +178,36 @@ public sealed class PlaybackController : IDisposable
     }
 
     /// <summary>Moves the output to another stream at the same position and play state.</summary>
-    private bool SwitchTo(WaveStream stream)
+    private bool SwitchTo(WaveStream stream) => SwitchTo(stream, PositionMs, IsPlaying);
+
+    private bool SwitchTo(WaveStream stream, long position, bool playing)
     {
         WaveOut output;
         MetronomeSampleProvider metronome;
+        TempoSampleProvider? stretch;
         try
         {
-            (output, metronome) = CreateOutput(stream);
+            (output, metronome, stretch) = CreateOutput(stream);
         }
         catch (Exception)
         {
             return false;
         }
-        var position = PositionMs;
-        var playing = IsPlaying;
         DetachOutput();
         _stream = stream;
         _stream.CurrentTime = TimeSpan.FromMilliseconds(Math.Min(position, (long)stream.TotalTime.TotalMilliseconds));
-        Attach(output, metronome);
+        Attach(output, metronome, stretch);
         _baseMs = position;
         if (playing) _output!.Play();
         return true;
     }
 
-    private (WaveOut Output, MetronomeSampleProvider Metronome) CreateOutput(WaveStream stream)
+    /// <summary>
+    /// Builds the output chain: stream, metronome, then the SoundTouch tempo stage if the speed is not 1. At speed 1
+    /// the stage is left out, so that normal playback has no extra processing or delay.
+    /// </summary>
+    private (WaveOut Output, MetronomeSampleProvider Metronome, TempoSampleProvider? Stretch) CreateOutput(
+        WaveStream stream)
     {
         var output = new WaveOut { BufferMilliseconds = 50 };
         var metronome = new MetronomeSampleProvider(stream.ToSampleProvider(), stream)
@@ -183,22 +215,26 @@ public sealed class PlaybackController : IDisposable
             Enabled = _metronomeOn,
             Grid = _metronomeGrid,
         };
+        // Clicks go in before the tempo stage, so that they stay on the beats of the slowed or faster song.
+        var stretch = PlaybackSpeed.Same(_speed, 1) ? null : new TempoSampleProvider(metronome, _speed);
         try
         {
-            output.Init(metronome);
+            if (stretch is null) output.Init(metronome);
+            else output.Init(stretch);
         }
         catch
         {
             output.Dispose();
             throw;
         }
-        return (output, metronome);
+        return (output, metronome, stretch);
     }
 
-    private void Attach(WaveOut output, MetronomeSampleProvider metronome)
+    private void Attach(WaveOut output, MetronomeSampleProvider metronome, TempoSampleProvider? stretch)
     {
         _output = output;
         _metronome = metronome;
+        _stretch = stretch;
         _output.Volume = _volume;
         _output.PlaybackStopped += OnPlaybackStopped;
         _startBytes = 0;
@@ -212,6 +248,7 @@ public sealed class PlaybackController : IDisposable
         _output.Dispose();
         _output = null;
         _metronome = null;
+        _stretch = null;
     }
 
     /// <summary>
@@ -248,6 +285,8 @@ public sealed class PlaybackController : IDisposable
             _startBytes = _output.GetPosition();
         }
         _stream.CurrentTime = TimeSpan.FromMilliseconds(ms);
+        // The tempo stage still holds samples from before the seek.
+        _stretch?.Clear();
         _baseMs = ms;
         if (resume) _output.Play();
     }

@@ -9,7 +9,8 @@ public sealed record LoadedProject(string? SongPath, LyricDocument Document, str
     GridSettings? Grid = null);
 
 /// <summary>
-/// Beat grid state stored in a project. Division is in beats: 1, 0.5 or 0.25. A missing time signature is 4/4.
+/// Beat grid state stored in a project. Division is in beats: 1, 0.5, 0.25, 0.125 or 0.0625, or AUTO_DIVISION for
+/// a size that follows the waveform zoom. A missing time signature is 4/4.
 /// </summary>
 public sealed record GridSettings(double Bpm, double OffsetMs, double Division, bool Snap,
     TimeSignature? Signature = null)
@@ -19,10 +20,17 @@ public sealed record GridSettings(double Bpm, double OffsetMs, double Division, 
     public const double MIN_BPM = 30;
     public const double MAX_BPM = 300;
 
-    public static readonly double[] DIVISIONS = [1, 0.5, 0.25];
+    public static readonly double[] DIVISIONS = [1, 0.5, 0.25, 0.125, 0.0625];
+
+    /// <summary>The stored division of the Auto entry. AdaptiveGrid picks the size from the zoom.</summary>
+    public const double AUTO_DIVISION = 0;
+
+    /// <summary>True for the Auto entry, a division of exactly 0. A negative division is not Auto.</summary>
+    public static bool IsAuto(double division) => division is AUTO_DIVISION;
 
     /// <summary>The BPM range matches the BPM field in the main window.</summary>
-    public bool IsValid => Bpm is >= MIN_BPM and <= MAX_BPM && double.IsFinite(OffsetMs) && DIVISIONS.Contains(Division);
+    public bool IsValid => Bpm is >= MIN_BPM and <= MAX_BPM && double.IsFinite(OffsetMs)
+        && (DIVISIONS.Contains(Division) || IsAuto(Division));
 }
 
 public static class ProjectFile

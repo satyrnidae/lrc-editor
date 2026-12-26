@@ -69,6 +69,11 @@ public sealed class QuantizerTests
 
     [Fact] public void StepTarget_Back() => Assert.Equal(875L, Quantizer.StepTarget(1000, G, 0.25, false, 1900));
 
+    // A 1/32 note is half of a 1/16 note: 62.5 ms at this grid. The ms value rounds.
+    [Fact]
+    public void StepTarget_ThirtySecond_StepsHalfASixteenth() =>
+        Assert.InRange(Quantizer.StepTarget(1000, G, 0.125, true, 1900)!.Value, 1062L, 1063L);
+
     [Fact] public void StepTarget_PastEnd_IsNull() => Assert.Null(Quantizer.StepTarget(1875, G, 0.25, true, 1900));
 
     [Fact] public void StepTarget_BeforeStart_IsNull() => Assert.Null(Quantizer.StepTarget(0, G, 0.25, false, 1900));

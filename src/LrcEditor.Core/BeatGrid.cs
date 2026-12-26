@@ -64,6 +64,22 @@ public sealed record BeatGrid
         for (var k = first; OffsetMs + k * BeatMs < toMs; k++) yield return (OffsetMs + k * BeatMs, IsBarIndex(k));
     }
 
+    /// <summary>
+    /// Every grid point of <paramref name="division"/> in [0, durationMs] that is not a beat, rounded to ms. The
+    /// waveform draws these as faint lines between the beat lines. A division of 1 or more gives none.
+    /// </summary>
+    public IEnumerable<long> Subdivisions(long durationMs, double division)
+    {
+        var step = Step(division);
+        // The number of grid points in one beat. A division that does not split the beat evenly gives no points.
+        var perBeat = (long)Math.Round(1 / division);
+        if (perBeat <= 1) yield break;
+        var first = (long)Math.Ceiling(-OffsetMs / step);
+        var last = (long)Math.Floor((durationMs - OffsetMs) / step);
+        for (var k = first; k <= last; k++)
+            if ((k % perBeat + perBeat) % perBeat != 0) yield return Round(OffsetMs + k * step);
+    }
+
     private bool IsBarIndex(long k) => (k % BeatsPerBar + BeatsPerBar) % BeatsPerBar == 0;
 
     private double Step(double division)

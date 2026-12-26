@@ -55,7 +55,8 @@ File  Edit  Tools (standard menu bar under the title bar)
 | Time        | Lyric text                                     |
 +--------------------------------------------------------------+
  waveform pane with playhead
- |<  <Bar  <1/16  <1/8  <1/4  Play/Pause  Stop  1/4>  1/8>  1/16>  Bar>  >|   00:42.310 / 03:21.000   Vol
+ Vocals  |<  <Bar  <1/16  <1/8  <1/4  Play/Pause  Stop  1/4>  1/8>  1/16>  Bar>  >|   00:42.310 / 03:21.000
+   Vol  Speed 1x
  status bar: alignment progress and results
 ```
 
@@ -83,23 +84,31 @@ File  Edit  Tools (standard menu bar under the title bar)
   The window closes by itself when the extraction ends, and the vocals then play. Cancel closes the window and turns
   the toggle off, but the extraction goes on. If the extraction failed, Vocals starts it again, and a second failure
   shows the error in the status bar. The vocals stay in memory (about 2 MB per minute) until another song opens.
+  While the vocals play, the waveform pane shows the waveform of the vocals, with the same detail as the song waveform.
   Off goes back to the song.
 - **Playback warning:** while a song plays, Open Song, Open Project, Close Song and closing the window ask "Stop
   playback?" first. Open Song and Open Project ask before the file picker. The warning comes before the save prompt.
+  "Stop playback" pauses playback at once. If the user then cancels the file picker or the save prompt, the song
+  stays paused at the same position.
   A "do not warn again" box turns the question off until the app closes. Windows shutdown does not ask.
 - **Close Song:** File > Close Song (Ctrl+W) closes the song and the project. If there are unsaved changes, the save
   prompt shows first, and Cancel keeps everything open. The window then goes back to its start state, with no lines,
   tags or beat grid. Background work for the song stops. The item is disabled while no song is open.
 - **Hotkeys:** Enter adds a line at the playhead. Delete deletes the selected lines. Left and Right move the playhead
-  to the previous or next 1/16 grid point. These keys do nothing while a cell is in edit mode or a text, number or
-  list field has focus.
+  to the previous or next 1/8 grid point. Ctrl+Left and Ctrl+Right move it to the previous or next 1/4 grid point.
+  Shift+Left and Shift+Right move it to the previous or next 1/16 grid point. Ctrl+Shift+Left and Ctrl+Shift+Right
+  move it to the previous or next 1/32 grid point. Alt+Shift+Left and Alt+Shift+Right move it to the previous or
+  next 1/64 grid point. These keys do nothing while a cell is
+  in edit mode or a text, number or list field has focus. Otherwise the arrow keys step the playhead and do not move
+  the table selection.
 - **Waveform:** the song is decoded once into 200 min/max peak pairs per second. Each pixel column takes the min and
   max of the pairs in its time range. Click seeks. See `docs/superpowers/specs/2026-12-25-waveform-zoom-design.md`.
   - The wheel zooms around the pointer, from the whole song down to 2 s. Shift+wheel or a sideways wheel scrolls.
   - A scroll bar under the waveform shows while zoomed. A double-click fits the whole song.
   - When the playhead moves out of a zoomed view, the view pages so that the playhead is 10 % from the left edge.
-    If the user scrolled the view away from the playhead, the view stays where it is. Play also pages a zoomed view
-    to the playhead if the playhead is outside it, for example after the user scrolled away.
+    If the user scrolled the view away from the playhead, the view stays where it is. Every transport control (Play,
+    Stop, `|<`, `>|` and the step buttons and keys) pages a zoomed view to the playhead if the playhead is outside it,
+    also after the user scrolled away.
   - Play at the song end starts again from 0.
 - **Add:** insert a row at the playhead time, in time order. Put the cursor in the text cell of the new row.
 - **Delete:** remove the selected rows.
@@ -117,7 +126,9 @@ File  Edit  Tools (standard menu bar under the title bar)
     `[00:21.10][00:45.10]chorus`. Merged lines are ordered by their first timestamp.
 - **Import:** read `.lrc`. See the rules below.
 - **Unsynced lyrics:** see `docs/superpowers/specs/2026-12-25-lyric-align-design.md`.
-  - A song opened without a project, with an empty table, fills the table from its unsynced lyrics tag at 0:00.00.
+  - Open Song closes the current project first: its lines, tags and path go away, after the save prompt. The save
+    prompt comes before the file picker. If the song does not open, the project stays.
+  - A song opened without a project fills the empty table from its unsynced lyrics tag at 0:00.00.
   - Only the user starts a time guess, with Edit > Whisper > Generate Timings. Whisper aligns the known lyrics with
     the extracted vocals and guesses each line's time. A time guess never changes the text. If some lines already
     have times, it asks first.
@@ -155,10 +166,18 @@ File  Edit  Tools (standard menu bar under the title bar)
 - **Beat grid:** see `docs/superpowers/specs/2026-12-25-beat-quantize-design.md`.
   - A background task detects one fixed tempo and the beat phase when a song opens. The waveform shows beat and bar
     ticks. A project with a stored grid uses the stored grid.
-  - A toolbar (ToolStrip) under the menu holds, in groups: Add line and Delete line;
-    the Snap toggle (Add snaps when on) and the Grid list (1, 1/2, 1/4 beat); the BPM field, Tap and Detect; the
-    Time field and "Beat 1 here"; the Metronome toggle. Items that do not fit the window width go to the overflow
-    menu at the right end.
+  - A toolbar (ToolStrip) under the menu holds, in groups: Add line and Delete line; the Snap toggle (Add snaps
+    when on) and the Grid list (Auto, 1/4, 1/8, 1/16, 1/32, 1/64 note); the BPM field, Tap and Detect; the Time field
+    and "Beat 1 here"; the Metronome toggle. Items that do not fit the window width go to the overflow menu at the right
+    end.
+  - The Grid list sets the Snap step and the grid lines on the waveform. Below 1/4, the waveform draws faint lines
+    between the beat lines at the chosen note value. If these lines are closer than 4 pixels, the waveform leaves
+    them out until the user zooms in. Projects store the value in beats (1, 0.5, 0.25, 0.125 or
+    0.0625).
+  - Auto is the default. With Auto, the grid size follows the waveform zoom. The waveform uses the finest note value
+    from 1/4 to 1/64 whose lines are at least 12 pixels apart, and Snap uses the same value. If even 1/4 lines are
+    closer, the waveform shows beat lines only and Snap uses 1/4. A fixed entry ignores the zoom. Projects store
+    Auto as a division of 0.
   - Tap: each click is one beat. From the second click the BPM follows the average interval of the last 8 clicks.
     A pause over 2 s starts a new count. Beat 1 stays where it was.
   - Detect runs the tempo detection again and replaces the grid, also a grid from a project.
@@ -176,11 +195,22 @@ File  Edit  Tools (standard menu bar under the title bar)
     - A separator.
     - "Delete" deletes the selected lines.
   - A second toolbar under the waveform holds the transport, in groups: the Vocals toggle; `|<` and the back step
-    buttons; Play/Pause and Stop; the forward step buttons and `>|`; the time display; the Vol slider. The Vocals
-    toggle sits at the left end. The seek, play and step buttons sit in the middle of the toolbar, under the middle
-    of the waveform. The time display and the Vol slider sit at the right end. If the window is too narrow for both,
-    the buttons move left until they touch the time display. Items that do not fit go to the overflow menu at the
-    right end.
+    buttons; Play/Pause and Stop; the forward step buttons and `>|`; the time display; the Vol slider; the Speed
+    slider. The Vocals toggle sits at the left end. The seek, play and step buttons sit in the middle of the toolbar,
+    under the middle of the waveform. The time display and the two sliders sit at the right end. If the window is too
+    narrow for both, the buttons move left until they touch the time display. Items that do not fit go to the
+    overflow menu at the right end.
+  - The Vol and Speed sliders are ToolSlider controls, not TrackBar. A TrackBar paints a solid background, and the
+    toolbar gradient cannot show through it. ToolSlider draws the system trackbar track and the pentagonal thumb
+    (pointing down) on a transparent background. The track is level with the middle of the toolbar text, and the
+    thumb is in the vertical middle of the slider. The mouse, the arrow keys, Home, End and the mouse wheel change
+    its value.
+  - The Vol slider has a round thumb. The track to the left of the thumb has the system highlight color, so the
+    filled part shows the volume level. The Speed slider keeps the pentagonal thumb and an unfilled track.
+  - The Speed slider has four steps: 0.25x, 0.5x, 1x and 2x. The pitch stays the same at every speed. The managed
+    SoundTouch.Net library (LGPL-2.1-or-later) stretches the audio. At 1x the stretch stage is not in the output
+    chain. A speed change keeps the position and the play state. The speed also applies to the vocal preview and the
+    metronome, and it stays when another song opens.
   - The transport buttons `< 1/16` and `1/16 >` move the playhead to the previous or next sixteenth-note grid point.
     The buttons `< 1/8` and `1/8 >` move to the previous or next eighth-note grid point.
     The buttons `< 1/4` and `1/4 >` replace the 5 s skip buttons. They move to the previous or next beat.

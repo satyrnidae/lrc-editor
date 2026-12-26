@@ -102,6 +102,15 @@ public sealed class ProjectFileTests : IDisposable
     }
 
     [Fact]
+    public void Save_Load_RoundTripsAutoGrid()
+    {
+        var (project, song, doc) = Setup("autogrid");
+        var grid = new GridSettings(120, 0, GridSettings.AUTO_DIVISION, false);
+        ProjectFile.Save(project, song, doc, grid);
+        Assert.Equal(grid, ProjectFile.Load(project).Grid);
+    }
+
+    [Fact]
     public void Save_Load_RoundTripsTimeSignature()
     {
         var (project, song, doc) = Setup("sig");
@@ -142,4 +151,13 @@ public sealed class ProjectFileTests : IDisposable
         Assert.Null(loaded.Grid);
         Assert.Equal(2, loaded.Document.Lines.Count);
     }
+
+    [Theory]
+    [InlineData(0.125, true)]
+    [InlineData(0.0625, true)]
+    [InlineData(0.03125, false)]
+    [InlineData(GridSettings.AUTO_DIVISION, true)]
+    [InlineData(-1.0, false)]
+    public void GridSettings_Division_ThirtySecondAndSixtyFourthAreValid(double division, bool valid) =>
+        Assert.Equal(valid, new GridSettings(120, 0, division, false).IsValid);
 }
