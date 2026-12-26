@@ -1,0 +1,13 @@
+C:\Users\maskr\sandbox\lrc-editor\src\LrcEditor.Core\bin\Debug\net11.0-windows\LrcEditor.Core.deps.json
+C:\Users\maskr\sandbox\lrc-editor\src\LrcEditor.Core\bin\Debug\net11.0-windows\LrcEditor.Core.dll
+C:\Users\maskr\sandbox\lrc-editor\src\LrcEditor.Core\bin\Debug\net11.0-windows\LrcEditor.Core.pdb
+C:\Users\maskr\sandbox\lrc-editor\src\LrcEditor.Core\obj\Debug\net11.0-windows\LrcEditor.Core.csproj.AssemblyReference.cache
+C:\Users\maskr\sandbox\lrc-editor\src\LrcEditor.Core\obj\Debug\net11.0-windows\LrcEditor.Core.GeneratedMSBuildEditorConfig.editorconfig
+C:\Users\maskr\sandbox\lrc-editor\src\LrcEditor.Core\obj\Debug\net11.0-windows\LrcEditor.Core.AssemblyInfoInputs.cache
+C:\Users\maskr\sandbox\lrc-editor\src\LrcEditor.Core\obj\Debug\net11.0-windows\LrcEditor.Core.AssemblyInfo.cs
+C:\Users\maskr\sandbox\lrc-editor\src\LrcEditor.Core\obj\Debug\net11.0-windows\LrcEditor.Core.csproj.CoreCompileInputs.cache
+C:\Users\maskr\sandbox\lrc-editor\src\LrcEditor.Core\obj\Debug\net11.0-windows\LrcEditor.Core.dll
+C:\Users\maskr\sandbox\lrc-editor\src\LrcEditor.Core\obj\Debug\net11.0-windows\refint\LrcEditor.Core.dll
+C:\Users\maskr\sandbox\lrc-editor\src\LrcEditor.Core\obj\Debug\net11.0-windows\LrcEditor.Core.pdb
+C:\Users\maskr\sandbox\lrc-editor\src\LrcEditor.Core\obj\Debug\net11.0-windows\ref\LrcEditor.Core.dll
+C:\Users\maskr\sandbox\lrc-editor\src\LrcEditor.Core\obj\Debug\net11.0-windows\LrcEdito.1AD81260.Up2Date

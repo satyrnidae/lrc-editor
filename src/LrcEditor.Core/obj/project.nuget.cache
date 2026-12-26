@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "dgSpecHash": "kpRsg2mHEXg=",
+  "success": true,
+  "projectFilePath": "c:\\Users\\maskr\\sandbox\\lrc-editor\\src\\LrcEditor.Core\\LrcEditor.Core.csproj",
+  "expectedPackageFiles": [
+    "C:\\Users\\maskr\\.nuget\\packages\\microsoft.extensions.ai.abstractions\\11.1.0\\microsoft.extensions.ai.abstractions.11.1.0.nupkg.sha512",
+    "C:\\Users\\maskr\\.nuget\\packages\\naudio\\3.4.0\\naudio.3.4.0.nupkg.sha512",
+    "C:\\Users\\maskr\\.nuget\\packages\\naudio.core\\3.4.0\\naudio.core.3.4.0.nupkg.sha512",
+    "C:\\Users\\maskr\\.nuget\\packages\\naudio.midi\\3.4.0\\naudio.midi.3.4.0.nupkg.sha512",
+    "C:\\Users\\maskr\\.nuget\\packages\\naudio.vorbis\\3.0.0\\naudio.vorbis.3.0.0.nupkg.sha512",
+    "C:\\Users\\maskr\\.nuget\\packages\\naudio.wasapi\\3.4.0\\naudio.wasapi.3.4.0.nupkg.sha512",
+    "C:\\Users\\maskr\\.nuget\\packages\\naudio.winmm\\3.4.0\\naudio.winmm.3.4.0.nupkg.sha512",
+    "C:\\Users\\maskr\\.nuget\\packages\\nvorbis\\0.10.5\\nvorbis.0.10.5.nupkg.sha512",
+    "C:\\Users\\maskr\\.nuget\\packages\\system.numerics.tensors\\9.0.0\\system.numerics.tensors.9.0.0.nupkg.sha512",
+    "C:\\Users\\maskr\\.nuget\\packages\\taglibsharp\\2.3.0\\taglibsharp.2.3.0.nupkg.sha512",
+    "C:\\Users\\maskr\\.nuget\\packages\\whisper.net\\1.9.6\\whisper.net.1.9.6.nupkg.sha512",
+    "C:\\Users\\maskr\\.nuget\\packages\\whisper.net.runtime\\1.9.6\\whisper.net.runtime.1.9.6.nupkg.sha512",
+    "C:\\Users\\maskr\\.nuget\\packages\\whisper.net.runtime.metal\\1.9.6\\whisper.net.runtime.metal.1.9.6.nupkg.sha512",
+    "C:\\Users\\maskr\\.nuget\\packages\\whisper.net.runtime.noavx\\1.9.6\\whisper.net.runtime.noavx.1.9.6.nupkg.sha512"
+  ],
+  "logs": []
+}

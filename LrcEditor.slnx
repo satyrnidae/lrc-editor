@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/LrcEditor.Core/LrcEditor.Core.csproj" />
+    <Project Path="src/LrcEditor/LrcEditor.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/LrcEditor.Core.Tests/LrcEditor.Core.Tests.csproj" />
+  </Folder>
+</Solution>
