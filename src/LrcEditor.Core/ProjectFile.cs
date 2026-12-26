@@ -8,9 +8,14 @@ namespace LrcEditor.Core;
 public sealed record LoadedProject(string? SongPath, LyricDocument Document, string StoredSongPath,
     GridSettings? Grid = null);
 
-/// <summary>Beat grid state stored in a project. Division is in beats: 1, 0.5 or 0.25.</summary>
-public sealed record GridSettings(double Bpm, double OffsetMs, double Division, bool Snap)
+/// <summary>
+/// Beat grid state stored in a project. Division is in beats: 1, 0.5 or 0.25. A missing time signature is 4/4.
+/// </summary>
+public sealed record GridSettings(double Bpm, double OffsetMs, double Division, bool Snap,
+    TimeSignature? Signature = null)
 {
+    public TimeSignature Signature { get; init; } = Signature ?? TimeSignature.DEFAULT;
+
     public const double MIN_BPM = 30;
     public const double MAX_BPM = 300;
 
@@ -40,7 +45,13 @@ public static class ProjectFile
             Tags = new Dictionary<string, string>(doc.Tags),
             Lines = [.. doc.Lines.Select(l => new LineDto { TimeMs = l.TimeMs, Text = l.Text })],
             BeatGrid = grid is null ? null
-                : new GridDto { Bpm = grid.Bpm, OffsetMs = grid.OffsetMs, Division = grid.Division, Snap = grid.Snap },
+                : new GridDto
+                {
+                    Bpm = grid.Bpm, OffsetMs = grid.OffsetMs, Division = grid.Division, Snap = grid.Snap,
+                    // 4/4 is not written, so that files from before time signatures stay the same.
+                    BeatsPerBar = grid.Signature == TimeSignature.DEFAULT ? null : grid.Signature.Beats,
+                    BeatUnit = grid.Signature == TimeSignature.DEFAULT ? null : grid.Signature.Unit,
+                },
         };
         using var file = File.Create(projectPath);
         using var gz = new GZipStream(file, CompressionLevel.Optimal);
@@ -72,10 +83,16 @@ public static class ProjectFile
             if (File.Exists(candidate)) resolved = candidate;
         }
         if (resolved is null && stored.Length > 0 && File.Exists(stored)) resolved = stored;
-        GridSettings? grid = dto.BeatGrid is { } g ? new GridSettings(g.Bpm, g.OffsetMs, g.Division, g.Snap) : null;
+        GridSettings? grid = dto.BeatGrid is { } g
+            ? new GridSettings(g.Bpm, g.OffsetMs, g.Division, g.Snap, Signature(g.BeatsPerBar, g.BeatUnit))
+            : null;
         if (grid is { IsValid: false }) grid = null;
         return new LoadedProject(resolved, doc, stored, grid);
     }
+
+    /// <summary>A stored time signature, or 4/4 if it is missing or out of range.</summary>
+    private static TimeSignature Signature(int? beats, int? unit) =>
+        beats is { } b && unit is { } u && TimeSignature.IsValid(b, u) ? new TimeSignature(b, u) : TimeSignature.DEFAULT;
 
     private sealed class ProjectDto
     {
@@ -93,6 +110,8 @@ public static class ProjectFile
         public double OffsetMs { get; init; }
         public double Division { get; init; }
         public bool Snap { get; init; }
+        public int? BeatsPerBar { get; init; }
+        public int? BeatUnit { get; init; }
     }
 
     private sealed class SongDto

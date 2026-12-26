@@ -102,6 +102,25 @@ public sealed class ProjectFileTests : IDisposable
     }
 
     [Fact]
+    public void Save_Load_RoundTripsTimeSignature()
+    {
+        var (project, song, doc) = Setup("sig");
+        var grid = new GridSettings(128.5, 312.25, 0.25, true, new TimeSignature(6, 8));
+        ProjectFile.Save(project, song, doc, grid);
+        Assert.Equal(new TimeSignature(6, 8), ProjectFile.Load(project).Grid!.Signature);
+    }
+
+    [Fact]
+    public void Load_GridWithoutTimeSignature_IsFourFour()
+    {
+        var (project, song, doc) = Setup("oldsig");
+        ProjectFile.Save(project, song, doc, new GridSettings(120, 0, 1, false));
+        var text = ReadGzipText(project);
+        Assert.DoesNotContain("beatsPerBar", text);
+        Assert.Equal(TimeSignature.DEFAULT, ProjectFile.Load(project).Grid!.Signature);
+    }
+
+    [Fact]
     public void Load_WithoutGrid_GridIsNull()
     {
         var (project, _, _) = Setup("nogrid");

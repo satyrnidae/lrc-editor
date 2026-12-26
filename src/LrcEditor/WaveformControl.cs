@@ -7,12 +7,15 @@ namespace LrcEditor;
 
 public sealed class WaveformControl : Control
 {
-    private static readonly Color BACKGROUND = Color.FromArgb(38, 34, 28);
-    private static readonly Color PLAYED = Color.FromArgb(226, 180, 96);
-    private static readonly Color UNPLAYED = Color.FromArgb(110, 102, 88);
+    // Neutral grays, so that the played color from the system highlight color stands out on any hue.
+    private static readonly Color BACKGROUND = Color.FromArgb(32, 32, 32);
+    private static readonly Color UNPLAYED = Color.FromArgb(100, 100, 100);
     private static readonly Color PLAYHEAD = Color.White;
-    private static readonly Color BEAT_TICK = Color.FromArgb(70, 64, 54);
-    private static readonly Color BAR_TICK = Color.FromArgb(120, 108, 86);
+    private static readonly Color BEAT_TICK = Color.FromArgb(62, 62, 62);
+    private static readonly Color BAR_TICK = Color.FromArgb(115, 115, 115);
+
+    /// <summary>Read at each paint, so that a change of the Windows colors shows at the next repaint.</summary>
+    private static Color Played => HighlightColors.Played(SystemColors.Highlight);
 
     private PeakData? _peaks;
     private long _positionMs;
@@ -74,6 +77,14 @@ public sealed class WaveformControl : Control
             }
             Invalidate();
         }
+    }
+
+    /// <summary>If the view is zoomed and the playhead is outside it, pages the view to the playhead.</summary>
+    public void ShowPlayhead()
+    {
+        if (!_view.IsZoomed(_durationMs)) return;
+        var next = _view.EnsureVisible(_positionMs, _durationMs);
+        if (next != _view) SetView(next);
     }
 
     [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -156,7 +167,7 @@ public sealed class WaveformControl : Control
         if (_progress is { } p)
         {
             using var dim = new SolidBrush(UNPLAYED);
-            using var fill = new SolidBrush(PLAYED);
+            using var fill = new SolidBrush(Played);
             var barY = h / 2 - 2;
             g.FillRectangle(dim, 8, barY, w - 16, 4);
             g.FillRectangle(fill, 8, barY, (int)((w - 16) * p), 4);
@@ -169,7 +180,7 @@ public sealed class WaveformControl : Control
         var half = h / 2f - 2;
         var headX = _view.MsToX(_positionMs, w);
         DrawTicks(g, w, h);
-        using var playedPen = new Pen(PLAYED);
+        using var playedPen = new Pen(Played);
         using var unplayedPen = new Pen(UNPLAYED);
         var count = _peaks.Max.Length;
         var duration = Math.Max(1, _durationMs);

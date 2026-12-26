@@ -1,5 +1,6 @@
-// Main window: File menu, edit row (add, delete, quantize, unsynced lyrics, beat grid controls), lyric table, waveform
-// pane, transport row, alignment status bar.
+// Main window: File, Edit and Tools menus (Edit > Whisper, Tools > Whisper), edit toolbar (add, delete, beat grid
+// controls), lyric table, waveform pane, transport toolbar, alignment status bar.
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using LrcEditor.Core;
@@ -13,8 +14,8 @@ public sealed class MainForm : Form
     private const string PROJECT_FILTER = "Lyric project|*.lyricproj";
     private const string LRC_FILTER = "LRC lyrics|*.lrc";
     private const double SIXTEENTH_BEATS = 0.25;
+    private const double EIGHTH_BEATS = 0.5;
     private const double QUARTER_NOTE_BEATS = 1;
-    private const double BAR_BEATS = 4;
     private const long PEAKS_PER_SECOND = 200;
     private const int DEFAULT_DIVISION_INDEX = 1;
 
@@ -22,31 +23,58 @@ public sealed class MainForm : Form
     private readonly PlaybackController _playback = new();
     private readonly LyricGrid _grid = new();
     private readonly WaveformControl _waveform = new();
-    private readonly Button _playButton = new();
-    private readonly Label _timeLabel = new();
-    private readonly Button _quantizeButton = new();
-    private readonly Button _lyricsButton = new();
+    private readonly ToolStripButton _playButton = new();
+    private readonly ToolStripLabel _timeLabel = new();
+    private readonly ToolStripMenuItem _quantizeMenuItem = new("&Quantize");
+    private readonly ToolStripMenuItem _lyricsMenuItem = new("&Unsynced Lyrics...");
+    private readonly ToolStripMenuItem _closeSongMenuItem = new("&Close Song");
     private readonly AlignStatusBar _status = new();
-    private readonly CheckBox _snapCheck = new();
-    private readonly ComboBox _divisionCombo = new();
+    private readonly ToolStripButton _snapCheck = new();
+    private readonly ToolStripComboBox _divisionCombo = new();
     private readonly StrictNumericUpDown _bpmInput = new();
-    private readonly Button _beatHereButton = new();
-    private readonly Button _stepBackButton = new();
-    private readonly Button _stepForwardButton = new();
-    private readonly Button _beatBackButton = new();
-    private readonly Button _beatForwardButton = new();
-    private readonly Button _barBackButton = new();
-    private readonly Button _barForwardButton = new();
+    private readonly ToolStripButton _beatHereButton = new();
+    private readonly ToolStripButton _tapButton = new();
+    private readonly ToolStripButton _detectButton = new();
+    private readonly ToolStripComboBox _signatureCombo = new();
+    private readonly ToolStripButton _metronomeCheck = new();
+    private readonly ToolStripButton _vocalsCheck = new();
+
+    // The extracted vocals of the open song, kept so that the Vocals toggle extracts only once per song.
+    private float[]? _vocalSamples;
+    private CancellationTokenSource? _vocalsCts;
+    private double _vocalsProgress;
+    private string? _vocalsError;
+    private ProgressSplash? _vocalsSplash;
+    private readonly TapTempo _tapTempo = new();
+    private readonly Stopwatch _tapClock = Stopwatch.StartNew();
+    private TimeSignature _signature = TimeSignature.DEFAULT;
+    private readonly ToolStripButton _stepBackButton = new();
+    private readonly ToolStripButton _stepForwardButton = new();
+    private readonly ToolStripButton _eighthBackButton = new();
+    private readonly ToolStripButton _eighthForwardButton = new();
+    private readonly ToolStripButton _beatBackButton = new();
+    private readonly ToolStripButton _beatForwardButton = new();
+    private readonly ToolStripButton _barBackButton = new();
+    private readonly ToolStripButton _barForwardButton = new();
     private readonly ContextMenuStrip _rowMenu = new();
     private readonly ToolStripMenuItem _snapMenuItem = new("Snap to grid");
+    private readonly ToolStripMenuItem _playheadMenuItem = new("Snap to Playhead");
+    private readonly ToolStripMenuItem _duplicateMenuItem = new("Duplicate to Playhead");
+    private readonly ToolStripMenuItem _deleteMenuItem = new("Delete") { ShortcutKeyDisplayString = "Del" };
     private readonly System.Windows.Forms.Timer _tick = new() { Interval = 30 };
 
     private string? _songPath;
     private string? _projectPath;
     private bool _dirty;
+
+    // Set by the "do not warn again" box of the playback warning. It lasts until the app closes.
+    private bool _skipStopWarning;
     private bool _rebuildQueued;
     private bool _rebuilding;
     private int _pendingSelect = -1;
+
+    /// <summary>Rows that the next table rebuild selects, after it sets the current row.</summary>
+    private List<int>? _pendingSelection;
     private bool _pendingEdit;
     private int _highlighted = -1;
     private CancellationTokenSource? _peakCts;
@@ -57,13 +85,17 @@ public sealed class MainForm : Form
     private readonly GridStepper _stepper = new();
     private CancellationTokenSource? _alignCts;
 
+    // A Tools > Whisper download has its own token, so that line edits and a new song, which stop a time guess, do
+    // not stop the download.
+    private CancellationTokenSource? _downloadCts;
+
     // One client for the model download, as HttpClient is meant to be reused.
-    private static readonly HttpClient Http = new();
+    private static readonly HttpClient HTTP = new();
 
     public MainForm(string? startupSong = null)
     {
         Text = APP_NAME;
-        Width = 980;
+        Width = 1100;
         Height = 650;
         MinimumSize = new Size(600, 400);
         KeyPreview = true;
@@ -90,6 +122,11 @@ public sealed class MainForm : Form
             Keys.Control | Keys.O));
         file.DropDownItems.Add(new ToolStripMenuItem("Open &Project...", null, (_, _) => OpenProjectDialog(),
             Keys.Control | Keys.Shift | Keys.O));
+        _closeSongMenuItem.ShortcutKeys = Keys.Control | Keys.W;
+        _closeSongMenuItem.Enabled = false;
+        _closeSongMenuItem.Click += (_, _) => CloseSong();
+        file.DropDownItems.Add(_closeSongMenuItem);
+        file.DropDownItems.Add(new ToolStripSeparator());
         file.DropDownItems.Add(new ToolStripMenuItem("&Save", null, (_, _) => Save(false), Keys.Control | Keys.S));
         file.DropDownItems.Add(new ToolStripMenuItem("Save &As...", null, (_, _) => Save(true),
             Keys.Control | Keys.Shift | Keys.S));
@@ -100,39 +137,70 @@ public sealed class MainForm : Form
         file.DropDownItems.Add(new ToolStripSeparator());
         file.DropDownItems.Add(new ToolStripMenuItem("E&xit", null, (_, _) => Close()));
         menu.Items.Add(file);
+        var edit = new ToolStripMenuItem("&Edit");
+        _quantizeMenuItem.Click += (_, _) => Quantize();
+        _quantizeMenuItem.Enabled = false;
+        _lyricsMenuItem.Click += (_, _) => ShowLyricsDialog();
+        _lyricsMenuItem.Enabled = false;
+        var resetLyrics = new ToolStripMenuItem("Reset &Lyrics from File", null, (_, _) => ResetLyricsFromFile());
+        var clearLyrics = new ToolStripMenuItem("&Clear Lyrics", null, (_, _) => ClearLyrics());
+        var whisperEdit = new ToolStripMenuItem("&Whisper");
+        var generateLyrics = new ToolStripMenuItem("Generate &Lyrics", null, (_, _) => StartGenerateLyrics());
+        var generateTimings = new ToolStripMenuItem("Generate &Timings", null, (_, _) => StartAlign());
+        whisperEdit.DropDownItems.Add(generateLyrics);
+        whisperEdit.DropDownItems.Add(generateTimings);
+        var resetTiming = new ToolStripMenuItem("Reset Line &Timing", null, (_, _) => ResetAllTimes());
+        edit.DropDownOpening += (_, _) =>
+        {
+            resetLyrics.Enabled = _songPath is not null;
+            clearLyrics.Enabled = _document.Lines.Count > 0;
+            generateLyrics.Enabled = _songPath is not null;
+            generateTimings.Enabled = _songPath is not null && _document.Lines.Count > 0;
+            resetTiming.Enabled = _document.Lines.Any(l => l.TimeMs != 0);
+        };
+        edit.DropDownItems.Add(_quantizeMenuItem);
+        edit.DropDownItems.Add(_lyricsMenuItem);
+        edit.DropDownItems.Add(new ToolStripSeparator());
+        edit.DropDownItems.Add(resetLyrics);
+        edit.DropDownItems.Add(clearLyrics);
+        edit.DropDownItems.Add(whisperEdit);
+        edit.DropDownItems.Add(resetTiming);
+        menu.Items.Add(edit);
+        var tools = new ToolStripMenuItem("&Tools");
+        var whisper = new ToolStripMenuItem("&Whisper");
+        whisper.DropDownItems.Add(new ToolStripMenuItem("&Download Model", null, (_, _) => DownloadModel()));
+        whisper.DropDownItems.Add(new ToolStripMenuItem("Check for &Updates", null, (_, _) => CheckModelUpdate()));
+        tools.DropDownItems.Add(whisper);
+        menu.Items.Add(tools);
         MainMenuStrip = menu;
 
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Padding = new Padding(6) };
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new Padding(6) };
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 90));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        var editRow = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = false };
-        editRow.Controls.Add(MakeButton("Add line at playhead", AddLine));
-        editRow.Controls.Add(MakeButton("Delete line", DeleteLines));
-        _quantizeButton.Text = "Quantize";
-        _quantizeButton.AutoSize = true;
-        _quantizeButton.Click += (_, _) => Quantize();
-        editRow.Controls.Add(_quantizeButton);
-        _lyricsButton.Text = "Unsynced Lyrics...";
-        _lyricsButton.AutoSize = true;
-        _lyricsButton.Enabled = false;
-        _lyricsButton.Click += (_, _) => ShowLyricsDialog();
-        editRow.Controls.Add(_lyricsButton);
+        // Line, grid, tempo and metronome commands. Items that do not fit the window width go to the overflow menu.
+        var toolbar = new ToolStrip
+        {
+            GripStyle = ToolStripGripStyle.Hidden, Padding = new Padding(4, 2, 4, 2), ShowItemToolTips = false,
+        };
+        toolbar.Items.Add(MakeToolButton("Add line at playhead", AddLine));
+        toolbar.Items.Add(MakeToolButton("Delete line", DeleteLines));
+        toolbar.Items.Add(new ToolStripSeparator());
         _snapCheck.Text = "Snap";
-        _snapCheck.AutoSize = true;
-        _snapCheck.Margin = new Padding(12, 7, 3, 0);
+        _snapCheck.CheckOnClick = true;
         _snapCheck.CheckedChanged += (_, _) => GridSettingChanged();
-        editRow.Controls.Add(_snapCheck);
-        editRow.Controls.Add(new Label { Text = "Grid", AutoSize = true, Margin = new Padding(8, 8, 0, 0) });
+        toolbar.Items.Add(_snapCheck);
+        toolbar.Items.Add(new ToolStripLabel("Grid"));
         _divisionCombo.DropDownStyle = ComboBoxStyle.DropDownList;
+        _divisionCombo.AutoSize = false;
         _divisionCombo.Width = 80;
         _divisionCombo.Items.AddRange("1 beat", "1/2 beat", "1/4 beat");
         _divisionCombo.SelectedIndex = DEFAULT_DIVISION_INDEX;
         _divisionCombo.SelectedIndexChanged += (_, _) => GridSettingChanged();
-        editRow.Controls.Add(_divisionCombo);
-        editRow.Controls.Add(new Label { Text = "BPM", AutoSize = true, Margin = new Padding(8, 8, 0, 0) });
+        toolbar.Items.Add(_divisionCombo);
+        toolbar.Items.Add(new ToolStripSeparator());
+        toolbar.Items.Add(new ToolStripLabel("BPM"));
         _bpmInput.Minimum = (decimal)GridSettings.MIN_BPM;
         _bpmInput.Maximum = (decimal)GridSettings.MAX_BPM;
         _bpmInput.DecimalPlaces = 1;
@@ -140,74 +208,175 @@ public sealed class MainForm : Form
         _bpmInput.Value = 120;
         _bpmInput.Width = 65;
         _bpmInput.ValueChanged += (_, _) => OnBpmChanged();
-        editRow.Controls.Add(_bpmInput);
+        toolbar.Items.Add(new ToolStripControlHost(_bpmInput) { AutoSize = false, Width = 65 });
+        _tapButton.Text = "Tap";
+        _tapButton.Enabled = false;
+        _tapButton.Click += (_, _) => TapBpm();
+        toolbar.Items.Add(_tapButton);
+        _detectButton.Text = "Detect";
+        _detectButton.Enabled = false;
+        _detectButton.Click += (_, _) => StartBeatDetection(true);
+        toolbar.Items.Add(_detectButton);
+        toolbar.Items.Add(new ToolStripSeparator());
+        toolbar.Items.Add(new ToolStripLabel("Time"));
+        _signatureCombo.DropDownStyle = ComboBoxStyle.DropDown;
+        _signatureCombo.AutoSize = false;
+        _signatureCombo.Width = 55;
+        _signatureCombo.Items.AddRange("2/4", "3/4", "4/4", "5/4", "6/8", "7/8", "12/8");
+        _signatureCombo.Text = TimeSignature.DEFAULT.ToString();
+        _signatureCombo.SelectedIndexChanged += (_, _) => OnSignatureEntered();
+        _signatureCombo.Validating += (_, _) => OnSignatureEntered();
+        _signatureCombo.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode != Keys.Enter) return;
+            OnSignatureEntered();
+            e.SuppressKeyPress = true;
+        };
+        toolbar.Items.Add(_signatureCombo);
         _beatHereButton.Text = "Beat 1 here";
-        _beatHereButton.AutoSize = true;
         _beatHereButton.Click += (_, _) => SetBeatOneHere();
-        editRow.Controls.Add(_beatHereButton);
-        layout.Controls.Add(editRow, 0, 0);
+        toolbar.Items.Add(_beatHereButton);
+        toolbar.Items.Add(new ToolStripSeparator());
+        _metronomeCheck.Text = "Metronome";
+        _metronomeCheck.CheckOnClick = true;
+        _metronomeCheck.CheckedChanged += (_, _) => _playback.MetronomeOn = _metronomeCheck.Checked;
+        toolbar.Items.Add(_metronomeCheck);
 
         ConfigureGrid();
-        layout.Controls.Add(_grid, 0, 1);
+        layout.Controls.Add(_grid, 0, 0);
 
         _waveform.Dock = DockStyle.Fill;
         _waveform.Margin = new Padding(3, 6, 3, 6);
-        layout.Controls.Add(_waveform, 0, 2);
+        layout.Controls.Add(_waveform, 0, 1);
 
-        var transport = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = false };
-        transport.Controls.Add(MakeButton("|<", () => _playback.Seek(0), 40));
-        _barBackButton.Text = "< Bar";
-        _barBackButton.Width = 50;
-        _barBackButton.Click += (_, _) => StepGrid(false, BAR_BEATS);
-        transport.Controls.Add(_barBackButton);
-        _stepBackButton.Text = "< 1/16";
-        _stepBackButton.Width = 50;
-        _stepBackButton.Click += (_, _) => StepGrid(false, SIXTEENTH_BEATS);
-        transport.Controls.Add(_stepBackButton);
-        _beatBackButton.Text = "< 1/4";
-        _beatBackButton.Width = 50;
-        _beatBackButton.Click += (_, _) => StepGrid(false, QUARTER_NOTE_BEATS);
-        transport.Controls.Add(_beatBackButton);
+        // Seek, play and volume controls under the waveform. Items that do not fit go to the overflow menu.
+        var transport = new ToolStrip
+        {
+            Dock = DockStyle.Fill, GripStyle = ToolStripGripStyle.Hidden, Padding = new Padding(4, 2, 4, 2),
+            ShowItemToolTips = false,
+        };
+        transport.Items.Add(MakeToolButton("|<", () => _playback.Seek(0)));
+        AddStepButton(transport, _barBackButton, "< Bar", () => StepGrid(false, _signature.Beats));
+        AddStepButton(transport, _stepBackButton, "< 1/16", () => StepGrid(false, SIXTEENTH_BEATS));
+        AddStepButton(transport, _eighthBackButton, "< 1/8", () => StepGrid(false, EIGHTH_BEATS));
+        AddStepButton(transport, _beatBackButton, "< 1/4", () => StepGrid(false, QUARTER_NOTE_BEATS));
+        transport.Items.Add(new ToolStripSeparator());
+        // A fixed width, so that the Play/Pause text change does not move the items after it.
         _playButton.Text = "Play";
-        _playButton.Width = 70;
+        _playButton.AutoSize = false;
+        _playButton.Width = 50;
         _playButton.Click += (_, _) => TogglePlay();
-        transport.Controls.Add(_playButton);
-        transport.Controls.Add(MakeButton("Stop", () => { _playback.Stop(); UpdatePlayButton(); }, 60));
-        _beatForwardButton.Text = "1/4 >";
-        _beatForwardButton.Width = 50;
-        _beatForwardButton.Click += (_, _) => StepGrid(true, QUARTER_NOTE_BEATS);
-        transport.Controls.Add(_beatForwardButton);
-        _stepForwardButton.Text = "1/16 >";
-        _stepForwardButton.Width = 50;
-        _stepForwardButton.Click += (_, _) => StepGrid(true, SIXTEENTH_BEATS);
-        transport.Controls.Add(_stepForwardButton);
-        _barForwardButton.Text = "Bar >";
-        _barForwardButton.Width = 50;
-        _barForwardButton.Click += (_, _) => StepGrid(true, BAR_BEATS);
-        transport.Controls.Add(_barForwardButton);
-        transport.Controls.Add(MakeButton(">|", () => _playback.Seek(_playback.DurationMs), 40));
-        _timeLabel.AutoSize = true;
-        _timeLabel.Margin = new Padding(16, 8, 16, 0);
+        transport.Items.Add(_playButton);
+        transport.Items.Add(MakeToolButton("Stop", () => { _playback.Stop(); UpdatePlayButton(); }));
+        transport.Items.Add(new ToolStripSeparator());
+        AddStepButton(transport, _beatForwardButton, "1/4 >", () => StepGrid(true, QUARTER_NOTE_BEATS));
+        AddStepButton(transport, _eighthForwardButton, "1/8 >", () => StepGrid(true, EIGHTH_BEATS));
+        AddStepButton(transport, _stepForwardButton, "1/16 >", () => StepGrid(true, SIXTEENTH_BEATS));
+        AddStepButton(transport, _barForwardButton, "Bar >", () => StepGrid(true, _signature.Beats));
+        transport.Items.Add(MakeToolButton(">|", () => _playback.Seek(_playback.DurationMs)));
+        var rightSpacer = MakeSpacer();
+        transport.Items.Add(rightSpacer);
+        transport.Items.Add(new ToolStripSeparator());
+        _timeLabel.Margin = new Padding(8, 1, 8, 2);
         _timeLabel.Font = new Font(FontFamily.GenericMonospace, 10f);
-        transport.Controls.Add(_timeLabel);
-        transport.Controls.Add(new Label { Text = "Vol", AutoSize = true, Margin = new Padding(8, 8, 0, 0) });
-        var volume = new TrackBar { Minimum = 0, Maximum = 100, Value = 100, TickStyle = TickStyle.None, Width = 120 };
+        transport.Items.Add(_timeLabel);
+        transport.Items.Add(new ToolStripSeparator());
+        transport.Items.Add(new ToolStripLabel("Vol"));
+        var volume = new TrackBar
+        {
+            Minimum = 0, Maximum = 100, Value = 100, TickStyle = TickStyle.None, AutoSize = false, Height = 22,
+        };
         volume.ValueChanged += (_, _) => _playback.Volume = volume.Value / 100f;
-        transport.Controls.Add(volume);
-        layout.Controls.Add(transport, 0, 3);
+        transport.Items.Add(new ToolStripControlHost(volume) { AutoSize = false, Width = 120 });
+        // Two empty items, before and after the transport buttons, put the buttons in the middle and the time and
+        // volume at the right end. Their widths change with the toolbar width. The Vocals toggle sits at the left
+        // end, before the left spacer.
+        var leftSpacer = MakeSpacer();
+        transport.Items.Insert(0, leftSpacer);
+        _vocalsCheck.Text = "Vocals";
+        _vocalsCheck.CheckOnClick = true;
+        _vocalsCheck.Enabled = false;
+        _vocalsCheck.CheckedChanged += (_, _) => OnVocalsToggled();
+        transport.Items.Insert(0, _vocalsCheck);
+        transport.SizeChanged += (_, _) => LayoutTransport(transport, leftSpacer, rightSpacer);
+        // The time text is empty at the first layout. Lay out again only when its length changes, not on each tick.
+        var timeLength = 0;
+        _timeLabel.TextChanged += (_, _) =>
+        {
+            var length = _timeLabel.Text?.Length ?? 0;
+            if (length == timeLength) return;
+            timeLength = length;
+            LayoutTransport(transport, leftSpacer, rightSpacer);
+        };
+        // A strip that sizes itself grows with its spacers, and wider spacers then make it grow again. With a fixed
+        // size, the table cell sets its width.
+        transport.AutoSize = false;
+        transport.Height = transport.GetPreferredSize(Size.Empty).Height;
+        transport.Margin = Padding.Empty;
+        layout.Controls.Add(transport, 0, 2);
 
+        // Docking takes the last added control first: the menu, then the toolbar under it.
         Controls.Add(layout);
+        Controls.Add(toolbar);
         Controls.Add(menu);
         Controls.Add(_status);
         UpdateGridControls();
     }
 
-    private static Button MakeButton(string text, Action onClick, int width = 0)
+    private static ToolStripButton MakeToolButton(string text, Action onClick)
     {
-        var b = new Button { Text = text, AutoSize = width == 0 };
-        if (width > 0) b.Width = width;
+        var b = new ToolStripButton(text);
         b.Click += (_, _) => onClick();
         return b;
+    }
+
+    private static void AddStepButton(ToolStrip strip, ToolStripButton button, string text, Action onClick)
+    {
+        button.Text = text;
+        button.Click += (_, _) => onClick();
+        strip.Items.Add(button);
+    }
+
+    private static ToolStripLabel MakeSpacer() => new()
+    {
+        AutoSize = false, Width = 0, Margin = Padding.Empty, Overflow = ToolStripItemOverflow.Never,
+    };
+
+    /// <summary>
+    /// Sets the two spacer widths. The items before the left spacer sit at the left end, the items between the spacers
+    /// sit in the middle of the strip, and the items after the right spacer sit at the right end. If the middle items
+    /// would overlap the right items, the middle items move left. If the items do not fit at all, both spacers are 0
+    /// and the overflow menu takes the rest.
+    /// </summary>
+    private static void LayoutTransport(ToolStrip strip, ToolStripItem leftSpacer, ToolStripItem rightSpacer)
+    {
+        int head = 0, middle = 0, tail = 0;
+        var part = 0;
+        foreach (ToolStripItem item in strip.Items)
+        {
+            if (item == leftSpacer || item == rightSpacer)
+            {
+                part++;
+                continue;
+            }
+            var width = (item.AutoSize ? item.GetPreferredSize(Size.Empty).Width : item.Width) + item.Margin.Horizontal;
+            if (part == 0) head += width;
+            else if (part == 1) middle += width;
+            else tail += width;
+        }
+        var total = strip.DisplayRectangle.Width;
+        var left = Math.Max(0, (total - middle) / 2 - head);
+        var right = total - head - left - middle - tail;
+        if (right < 0)
+        {
+            left = Math.Max(0, left + right);
+            right = 0;
+        }
+        if (leftSpacer.Width == left && rightSpacer.Width == right) return;
+        leftSpacer.Width = left;
+        rightSpacer.Width = right;
+        // A width change on an item that does not size itself does not lay out the strip again.
+        strip.PerformLayout();
     }
 
     private void ConfigureGrid()
@@ -223,6 +392,13 @@ public sealed class MainForm : Form
         _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Text", HeaderText = "Lyric text",
             AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill, SortMode = DataGridViewColumnSortMode.NotSortable });
         _grid.CellEndEdit += OnCellEndEdit;
+        // An edit of a time or a text deselects the other rows, so that row commands after it act on the edited row.
+        _grid.CellBeginEdit += (_, e) =>
+        {
+            foreach (var cell in _grid.SelectedCells.Cast<DataGridViewCell>().Where(c => c.RowIndex != e.RowIndex)
+                         .ToList())
+                cell.Selected = false;
+        };
         // Double-click a cell to edit it with its current text kept. F2 does the same.
         // Double-click the row header to seek playback to that line.
         _grid.CellDoubleClick += (_, e) =>
@@ -255,10 +431,21 @@ public sealed class MainForm : Form
             CommitEdit();
             SnapRows(SelectedRows());
         };
+        _playheadMenuItem.Click += (_, _) => SnapToPlayhead();
+        _duplicateMenuItem.Click += (_, _) => DuplicateToPlayhead();
+        _deleteMenuItem.Click += (_, _) => DeleteLines();
         _rowMenu.Items.Add(_snapMenuItem);
+        _rowMenu.Items.Add(_playheadMenuItem);
+        _rowMenu.Items.Add(_duplicateMenuItem);
+        _rowMenu.Items.Add(new ToolStripSeparator());
+        _rowMenu.Items.Add(_deleteMenuItem);
         _rowMenu.Opening += (_, e) =>
         {
-            _snapMenuItem.Enabled = _beatGrid is not null && SelectedRows().Count > 0;
+            var selected = SelectedRows().Count;
+            _snapMenuItem.Enabled = _beatGrid is not null && selected > 0;
+            _playheadMenuItem.Enabled = selected > 0 && _playback.IsLoaded;
+            _duplicateMenuItem.Enabled = selected > 0 && _playback.IsLoaded;
+            _deleteMenuItem.Enabled = selected > 0;
             if (_document.Lines.Count == 0) e.Cancel = true;
         };
         _grid.ContextMenuStrip = _rowMenu;
@@ -293,6 +480,13 @@ public sealed class MainForm : Form
             {
                 keepRow = Math.Min(keepRow, _document.Lines.Count - 1);
                 _grid.CurrentCell = _grid.Rows[keepRow].Cells[keepCol];
+            }
+            if (_pendingSelection is { } rows)
+            {
+                foreach (var r in rows.Where(r => r < _grid.Rows.Count))
+                foreach (DataGridViewCell cell in _grid.Rows[r].Cells)
+                    cell.Selected = true;
+                _pendingSelection = null;
             }
         }
         finally
@@ -352,6 +546,36 @@ public sealed class MainForm : Form
         if (rows.Count == 0) return;
         _pendingSelect = rows[^1];
         foreach (var r in rows) _document.RemoveAt(r);
+    }
+
+    /// <summary>
+    /// Moves the selected lines. The first goes to the playhead, and the others keep their offsets from it, as with
+    /// Duplicate to Playhead. The time is not quantized. The moved lines stay selected.
+    /// </summary>
+    private void SnapToPlayhead()
+    {
+        CommitEdit();
+        var rows = SelectedRows();
+        if (rows.Count == 0 || !_playback.IsLoaded) return;
+        var position = _playback.PositionMs;
+        if (_document.Lines[rows[0]].TimeMs == position) return;
+        var moved = _document.MoveTo(rows, position, _playback.DurationMs);
+        _pendingSelect = moved[0];
+        _pendingSelection = [.. moved];
+    }
+
+    /// <summary>
+    /// Copies the selected lines. The first copy goes to the playhead, and the others keep their offsets. The copies
+    /// become the selection.
+    /// </summary>
+    private void DuplicateToPlayhead()
+    {
+        CommitEdit();
+        var rows = SelectedRows();
+        if (rows.Count == 0 || !_playback.IsLoaded) return;
+        var copies = _document.Duplicate(rows, _playback.PositionMs, _playback.DurationMs);
+        _pendingSelect = copies[0];
+        _pendingSelection = [.. copies];
     }
 
     /// <summary>Rows of the selected cells plus the current cell row, ascending.</summary>
@@ -438,6 +662,43 @@ public sealed class MainForm : Form
         GridSettingChanged();
     }
 
+    private static Color CurrentLineColor => HighlightColors.CurrentLine(SystemColors.Window, SystemColors.Highlight);
+
+    /// <summary>A change of the Windows colors repaints the highlights with the new highlight color.</summary>
+    protected override void OnSystemColorsChanged(EventArgs e)
+    {
+        base.OnSystemColorsChanged(e);
+        if (_highlighted >= 0 && _highlighted < _grid.Rows.Count)
+            _grid.Rows[_highlighted].DefaultCellStyle.BackColor = CurrentLineColor;
+        _waveform.Invalidate();
+    }
+
+    /// <summary>
+    /// Tap tempo: each click on Tap is one beat. From the second tap the BPM follows the taps. The beat 1 time stays.
+    /// </summary>
+    private void TapBpm()
+    {
+        if (!_playback.IsLoaded) return;
+        if (_tapTempo.Tap(_tapClock.ElapsedMilliseconds) is not { } bpm) return;
+        SetBeatGrid(new BeatGrid(bpm, _beatGrid?.OffsetMs ?? 0));
+        GridSettingChanged();
+    }
+
+    /// <summary>Reads the time signature field. Invalid text goes back to the current signature.</summary>
+    private void OnSignatureEntered()
+    {
+        if (!TimeSignature.TryParse(_signatureCombo.Text, out var signature))
+        {
+            _signatureCombo.Text = _signature.ToString();
+            return;
+        }
+        _signatureCombo.Text = signature.ToString();
+        if (signature == _signature) return;
+        _signature = signature;
+        SetBeatGrid(_beatGrid);
+        GridSettingChanged();
+    }
+
     private void GridSettingChanged()
     {
         if (_updatingGridControls || _songPath is null) return;
@@ -450,10 +711,11 @@ public sealed class MainForm : Form
         if (grid is not null)
         {
             var bpm = Math.Clamp(Math.Round(grid.Bpm, 1), (double)_bpmInput.Minimum, (double)_bpmInput.Maximum);
-            grid = new BeatGrid(bpm, grid.OffsetMs);
+            grid = new BeatGrid(bpm, grid.OffsetMs) { BeatsPerBar = _signature.Beats };
         }
         _beatGrid = grid;
         _waveform.Grid = grid;
+        _playback.MetronomeGrid = grid;
         UpdateGridControls();
     }
 
@@ -466,9 +728,11 @@ public sealed class MainForm : Form
             var hasGrid = _beatGrid is not null;
             _bpmInput.Enabled = hasGrid;
             _beatHereButton.Enabled = hasGrid;
-            _quantizeButton.Enabled = hasGrid;
+            _quantizeMenuItem.Enabled = hasGrid;
             _stepBackButton.Enabled = hasGrid;
             _stepForwardButton.Enabled = hasGrid;
+            _eighthBackButton.Enabled = hasGrid;
+            _eighthForwardButton.Enabled = hasGrid;
             _beatBackButton.Enabled = hasGrid;
             _beatForwardButton.Enabled = hasGrid;
             _barBackButton.Enabled = hasGrid;
@@ -488,6 +752,8 @@ public sealed class MainForm : Form
         {
             _divisionCombo.SelectedIndex = DEFAULT_DIVISION_INDEX;
             _snapCheck.Checked = false;
+            _signature = TimeSignature.DEFAULT;
+            _signatureCombo.Text = _signature.ToString();
         }
         finally
         {
@@ -502,6 +768,8 @@ public sealed class MainForm : Form
         {
             _divisionCombo.SelectedIndex = Array.IndexOf(GridSettings.DIVISIONS, settings.Division);
             _snapCheck.Checked = settings.Snap;
+            _signature = settings.Signature;
+            _signatureCombo.Text = _signature.ToString();
         }
         finally
         {
@@ -510,21 +778,37 @@ public sealed class MainForm : Form
         SetBeatGrid(new BeatGrid(settings.Bpm, settings.OffsetMs));
     }
 
-    private void StartBeatDetection()
+    /// <summary>
+    /// Detects the tempo and beat 1 in the background. The automatic run on song open does not replace a grid from a
+    /// project. The Detect button (fromUser) replaces any grid and reports the result in the status bar.
+    /// </summary>
+    private void StartBeatDetection(bool fromUser = false)
     {
         _beatCts?.Cancel();
         if (_songPath is null) return;
         var cts = new CancellationTokenSource();
         _beatCts = cts;
         var path = _songPath;
+        _detectButton.Enabled = false;
+        if (fromUser) _status.ShowMessage("Detecting tempo...");
         Task.Run(() =>
         {
             using var reader = AudioReader.Open(path);
             return BeatDetector.Detect(reader.Samples, reader.TotalFrames, cts.Token);
         }, cts.Token).ContinueWith(t =>
         {
-            if (cts.IsCancellationRequested || IsDisposed || _projectGridLoaded) return;
-            if (t is { IsCompletedSuccessfully: true, Result: { } grid }) SetBeatGrid(grid);
+            if (cts.IsCancellationRequested || IsDisposed) return;
+            _detectButton.Enabled = true;
+            var grid = t is { IsCompletedSuccessfully: true, Result: { } g } ? g : null;
+            if (fromUser)
+            {
+                _status.ShowMessage(grid is null ? "No steady tempo found." : $"Detected {grid.Bpm:0.0} BPM.");
+                if (grid is null) return;
+                SetBeatGrid(grid);
+                GridSettingChanged();
+                return;
+            }
+            if (!_projectGridLoaded && grid is not null) SetBeatGrid(grid);
         }, TaskScheduler.FromCurrentSynchronizationContext());
     }
 
@@ -533,8 +817,17 @@ public sealed class MainForm : Form
     private void TogglePlay()
     {
         if (!_playback.IsLoaded) return;
-        if (_playback.IsPlaying) _playback.Pause();
-        else _playback.Play();
+        if (_playback.IsPlaying)
+        {
+            _playback.Pause();
+        }
+        else
+        {
+            _playback.Play();
+            // Play can restart from 0. The zoomed view then pages to the playhead, also after the user scrolled away.
+            _waveform.PositionMs = _playback.PositionMs;
+            _waveform.ShowPlayhead();
+        }
         UpdatePlayButton();
     }
 
@@ -558,7 +851,7 @@ public sealed class MainForm : Form
         }
         if (current >= 0)
         {
-            _grid.Rows[current].DefaultCellStyle.BackColor = Color.FromArgb(255, 236, 196);
+            _grid.Rows[current].DefaultCellStyle.BackColor = CurrentLineColor;
             _grid.Rows[current].HeaderCell.Value = ">";
         }
         _highlighted = current;
@@ -566,6 +859,40 @@ public sealed class MainForm : Form
 
     private static string FormatMs(long ms) =>
         string.Create(CultureInfo.InvariantCulture, $"{ms / 60000:00}:{ms / 1000 % 60:00}.{ms % 1000:000}");
+
+    /// <summary>
+    /// Form hotkeys. Enter adds a line, Delete deletes the selected lines, and Left and Right step the playhead by a
+    /// 1/16 note. They work only if no cell is in edit mode and no text, number or list field has focus.
+    /// </summary>
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData is Keys.Enter or Keys.Delete or Keys.Left or Keys.Right && HotkeysAllowed())
+        {
+            switch (keyData)
+            {
+                case Keys.Enter:
+                    AddLine();
+                    break;
+                case Keys.Delete:
+                    DeleteLines();
+                    break;
+                default:
+                    StepGrid(keyData == Keys.Right, SIXTEENTH_BEATS);
+                    break;
+            }
+            return true;
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+    private bool HotkeysAllowed()
+    {
+        if (_grid.IsCurrentCellInEditMode || _rowMenu.Visible) return false;
+        Control focused = this;
+        while (focused is ContainerControl { ActiveControl: { } inner }) focused = inner;
+        for (var c = focused; c is not null; c = c.Parent)
+            if (c is TextBoxBase or UpDownBase or ComboBox or TrackBar) return false;
+        return true;
+    }
 
     protected override void OnKeyDown(KeyEventArgs e)
     {
@@ -595,17 +922,26 @@ public sealed class MainForm : Form
         _waveform.Peaks = null;
         _waveform.Progress = 0;
         var progress = new Progress<double>(p => { if (!cts.IsCancellationRequested) _waveform.Progress = p; });
+        // The same read records an exact copy of the song for playback, because decoder seeks are not exact.
         Task.Run(() =>
         {
             using var reader = AudioReader.Open(path);
             var rate = reader.Samples.WaveFormat.SampleRate;
             var buckets = (int)Math.Clamp(reader.TotalFrames * PEAKS_PER_SECOND / rate + 1, 1, int.MaxValue);
-            return PeakCalculator.Compute(reader.Samples, reader.TotalFrames, buckets, progress, cts.Token);
+            var recorder = new PcmRecorder(reader.Samples);
+            var peaks = PeakCalculator.Compute(recorder, reader.TotalFrames, buckets, progress, cts.Token);
+            return (Peaks: peaks, Copy: recorder.ToStream());
         }, cts.Token).ContinueWith(t =>
         {
-            if (cts.IsCancellationRequested || IsDisposed) return;
+            if (cts.IsCancellationRequested || IsDisposed)
+            {
+                if (t.IsCompletedSuccessfully) t.Result.Copy.Dispose();
+                return;
+            }
             _waveform.Progress = null;
-            if (t.IsCompletedSuccessfully) _waveform.Peaks = t.Result;
+            if (!t.IsCompletedSuccessfully) return;
+            _waveform.Peaks = t.Result.Peaks;
+            _playback.UseExactCopy(t.Result.Copy);
         }, TaskScheduler.FromCurrentSynchronizationContext());
     }
 
@@ -613,6 +949,7 @@ public sealed class MainForm : Form
 
     private void OpenSongDialog()
     {
+        if (!ConfirmStopPlayback("Opening a song stops playback.")) return;
         using var dlg = new OpenFileDialog();
         dlg.Filter = SONG_FILTER;
         dlg.Title = "Open song";
@@ -621,7 +958,7 @@ public sealed class MainForm : Form
 
     /// <summary>
     /// Opens a song chosen by the user (not through a project). An empty table is filled from the song's unsynced
-    /// lyrics tag, and the line times are guessed.
+    /// lyrics tag at 0:00.00. Edit > Whisper > Generate Timings guesses the times.
     /// </summary>
     private void OpenSongFromUser(string path)
     {
@@ -634,7 +971,9 @@ public sealed class MainForm : Form
             return;
         }
         var lines = LyricText.Lines(lyrics);
-        if (lines.Count > 0) FillAndAlign(lines);
+        if (lines.Count == 0) return;
+        FillLines(lines);
+        _status.ShowMessage("Lines loaded from the lyrics tag. Edit > Whisper > Generate Timings guesses their times.");
     }
 
     private bool OpenSong(string path)
@@ -650,9 +989,15 @@ public sealed class MainForm : Form
         }
         _alignCts?.Cancel();
         _alignCts = null;
-        _status.Clear();
+        _vocalSamples = null;
+        _vocalsCheck.Checked = false;
+        _vocalsCheck.Enabled = true;
+        if (_downloadCts is null) _status.Clear();
         _songPath = path;
-        _lyricsButton.Enabled = true;
+        StartVocalExtraction(path);
+        _lyricsMenuItem.Enabled = true;
+        _closeSongMenuItem.Enabled = true;
+        _tapButton.Enabled = true;
         _waveform.DurationMs = _playback.DurationMs;
         UpdatePlayButton();
         StartPeaks();
@@ -665,9 +1010,51 @@ public sealed class MainForm : Form
         return true;
     }
 
+    /// <summary>
+    /// Closes the song and the project after the save prompt, and returns the window to its start state. The lines,
+    /// tags and beat grid go away. The song file itself does not change.
+    /// </summary>
+    private void CloseSong()
+    {
+        if (_songPath is null || !ConfirmStopPlayback("Closing the song stops playback.") || !ConfirmDiscard())
+            return;
+        _peakCts?.Cancel();
+        _peakCts = null;
+        _beatCts?.Cancel();
+        _beatCts = null;
+        _alignCts?.Cancel();
+        _alignCts = null;
+        _vocalsCts?.Cancel();
+        _vocalsCts = null;
+        _vocalSamples = null;
+        _vocalsError = null;
+        _vocalsCheck.Checked = false;
+        _vocalsCheck.Enabled = false;
+        _playback.Unload();
+        _songPath = null;
+        _projectPath = null;
+        _document.Clear();
+        _waveform.Peaks = null;
+        _waveform.Progress = null;
+        _waveform.DurationMs = 0;
+        _waveform.PositionMs = 0;
+        _projectGridLoaded = false;
+        ResetGridSettings();
+        SetBeatGrid(null);
+        _lyricsMenuItem.Enabled = false;
+        _closeSongMenuItem.Enabled = false;
+        _tapButton.Enabled = false;
+        _detectButton.Enabled = false;
+        if (_downloadCts is null) _status.Clear();
+        UpdatePlayButton();
+        // Clear marks the document as changed. An empty window has nothing to save.
+        _dirty = false;
+        UpdateTitle();
+    }
+
     private void OpenProjectDialog()
     {
-        if (!ConfirmDiscard()) return;
+        if (!ConfirmStopPlayback("Opening a project stops playback.") || !ConfirmDiscard()) return;
         using var dlg = new OpenFileDialog();
         dlg.Filter = PROJECT_FILTER;
         dlg.Title = "Open project";
@@ -740,7 +1127,7 @@ public sealed class MainForm : Form
         try
         {
             var grid = _beatGrid is null ? null
-                : new GridSettings(_beatGrid.Bpm, _beatGrid.OffsetMs, Division, _snapCheck.Checked);
+                : new GridSettings(_beatGrid.Bpm, _beatGrid.OffsetMs, Division, _snapCheck.Checked, _signature);
             ProjectFile.Save(path, _songPath, _document, grid);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -806,12 +1193,13 @@ public sealed class MainForm : Form
 
     /// <summary>
     /// Adds LRC lines to the table. Asks to replace or append when the table has lines, and asks to keep or drop
-    /// lines that start after the song ends.
+    /// lines that start after the song ends. If replaceAsked is true, the caller already asked, and the lines are
+    /// replaced without the replace or append question.
     /// </summary>
-    private void ApplyImported(LyricDocument incoming)
+    private void ApplyImported(LyricDocument incoming, bool replaceAsked = false)
     {
         var append = false;
-        if (_document.Lines.Count > 0)
+        if (_document.Lines.Count > 0 && !replaceAsked)
         {
             var replace = new TaskDialogButton("Replace");
             var appendButton = new TaskDialogButton("Append");
@@ -885,7 +1273,7 @@ public sealed class MainForm : Form
                 return;
             }
             if (_document.Lines.Count > 0 && !ConfirmReplaceLines()) return;
-            FillAndAlign(LyricText.Lines(text));
+            FillLines(LyricText.Lines(text));
         }
         else if (result == DialogResult.No)
         {
@@ -910,58 +1298,94 @@ public sealed class MainForm : Form
         return choice == replace;
     }
 
-    /// <summary>Replaces the lines with the given texts at 0:00.00 and starts the time guess. Tags are kept.</summary>
-    private void FillAndAlign(IReadOnlyList<string> lines)
+    /// <summary>Replaces the lines with the given texts at 0:00.00. Tags are kept.</summary>
+    private void FillLines(IReadOnlyList<string> lines)
     {
-        _alignCts?.Cancel();
-        _alignCts = null;
+        CancelAlign();
         var tags = _document.Tags.ToList();
         _document.Clear();
         foreach (var (k, v) in tags) _document.Tags[k] = v;
         foreach (var line in lines) _document.Add(0, line);
         _pendingSelect = 0;
-        StartAlign();
+    }
+
+    /// <summary>Edit > Reset Line Timing: sets every line time to 0:00.00 after a confirmation.</summary>
+    private void ResetAllTimes()
+    {
+        CommitEdit();
+        if (_document.Lines.All(l => l.TimeMs == 0)) return;
+        var reset = new TaskDialogButton("Reset All");
+        var choice = TaskDialog.ShowDialog(this, new TaskDialogPage
+        {
+            Caption = APP_NAME,
+            Heading = "Reset all times?",
+            Text = "Every line gets the time 0:00.00. The text of the lines stays.",
+            Buttons = { reset, TaskDialogButton.Cancel },
+        });
+        if (choice != reset) return;
+        CancelAlign();
+        _document.ResetTimes();
+    }
+
+    /// <summary>Stops a running time guess and removes its progress from the status bar. A download goes on.</summary>
+    private void CancelAlign()
+    {
+        if (_alignCts is not { } cts) return;
+        _alignCts = null;
+        cts.Cancel();
+        _status.Clear();
     }
 
     /// <summary>
     /// Guesses line times in the background. Asks before the model download. The times apply only if the lines did
     /// not change while the guess ran.
     /// </summary>
-    private async void StartAlign()
+    private void StartAlign() => _ = StartAlignSafeAsync();
+
+    /// <summary>
+    /// Runs <see cref="StartAlignAsync"/> and catches every exception, so the discarded task never faults.
+    /// </summary>
+    private async Task StartAlignSafeAsync()
     {
-        _alignCts?.Cancel();
-        _alignCts = null;
+        try
+        {
+            await StartAlignAsync();
+        }
+        catch (Exception ex)
+        {
+            if (!IsDisposed) _status.ShowMessage($"Alignment failed: {ex.Message}", "Align again", StartAlign);
+        }
+    }
+
+    private async Task StartAlignAsync()
+    {
+        if (_alignCts is { } previous)
+        {
+            _alignCts = null;
+            await previous.CancelAsync();
+        }
         if (_songPath is null || _document.Lines.Count == 0) return;
+        if (_downloadCts is not null)
+        {
+            _status.ShowMessage("The speech model is downloading. Generate the timings when the download is done.");
+            return;
+        }
         if (_document.Lines.Any(l => l.TimeMs != 0) && !ConfirmReplaceTimes()) return;
         var cts = new CancellationTokenSource();
         _alignCts = cts;
         var snapshot = _document.Lines.ToArray();
         var song = _songPath;
-        var store = new ModelStore(ModelStore.DefaultDirectory, Http);
         try
         {
-            if (!store.Exists)
-            {
-                if (!AskModelDownload())
-                {
-                    _alignCts = null;
-                    _status.ShowMessage("Alignment needs the speech model.", "Download", StartAlign);
-                    return;
-                }
-                _status.ShowProgress("Downloading speech model", 0, cts.Cancel);
-                await store.DownloadAsync(new Progress<double>(p =>
-                {
-                    if (_alignCts == cts) _status.ShowProgress("Downloading speech model", p, cts.Cancel);
-                }), cts.Token);
-            }
+            if (await PrepareModelAsync(cts, "Alignment needs the speech model.", StartAlign) is not { } store) return;
 
-            _status.ShowProgress(LyricAligner.ExtractStage, 0, cts.Cancel);
+            _status.ShowProgress(LyricAligner.EXTRACT_STAGE, 0, cts.Cancel);
             var progress = new Progress<(string Stage, double Fraction)>(p =>
             {
                 if (_alignCts == cts) _status.ShowProgress(p.Stage, p.Fraction, cts.Cancel);
             });
             var timings = await LyricAligner.AlignAsync(song, [.. snapshot.Select(l => l.Text)],
-                new WhisperRecognizer(store.ModelPath), progress, cts.Token);
+                new WhisperRecognizer(store.ModelPath, store.Heads), progress, cts.Token);
             // Whisper can finish normally after a cancel request; a cancel still wins.
             cts.Token.ThrowIfCancellationRequested();
             if (_alignCts != cts || IsDisposed) return;
@@ -982,6 +1406,295 @@ public sealed class MainForm : Form
         }
     }
 
+    /// <summary>
+    /// Returns the model store, after a download if the model is missing. Returns null if the user declines the
+    /// download; the status bar then offers it again. A bad settings file throws, and the caller shows the error.
+    /// </summary>
+    private async Task<ModelStore?> PrepareModelAsync(CancellationTokenSource cts, string need, Action retry)
+    {
+        var store = CreateModelStore();
+        if (store.Exists) return store;
+        if (!AskModelDownload(store.Url.Host))
+        {
+            _alignCts = null;
+            _status.ShowMessage(need, "Download", retry);
+            return null;
+        }
+        _status.ShowProgress("Downloading speech model", 0, cts.Cancel);
+        await store.DownloadAsync(new Progress<double>(p =>
+        {
+            if (_alignCts == cts) _status.ShowProgress("Downloading speech model", p, cts.Cancel);
+        }), cts.Token);
+        return store;
+    }
+
+    /// <summary>
+    /// Edit > Whisper > Generate Lyrics: hears the song in the background and replaces the lines with the heard
+    /// lines and their times. Asks first if the table has lines. It uses the same token as a time guess, so only one
+    /// of them runs.
+    /// </summary>
+    private void StartGenerateLyrics() => _ = StartGenerateLyricsSafeAsync();
+
+    private async Task StartGenerateLyricsSafeAsync()
+    {
+        try
+        {
+            await StartGenerateLyricsAsync();
+        }
+        catch (Exception ex)
+        {
+            if (!IsDisposed)
+                _status.ShowMessage($"Lyric generation failed: {ex.Message}", "Try again", StartGenerateLyrics);
+        }
+    }
+
+    private async Task StartGenerateLyricsAsync()
+    {
+        if (_alignCts is { } previous)
+        {
+            _alignCts = null;
+            await previous.CancelAsync();
+        }
+        if (_songPath is null) return;
+        if (_downloadCts is not null)
+        {
+            _status.ShowMessage("The speech model is downloading. Generate the lyrics when the download is done.");
+            return;
+        }
+        CommitEdit();
+        if (_document.Lines.Count > 0 && !ConfirmReplaceLines()) return;
+        var cts = new CancellationTokenSource();
+        _alignCts = cts;
+        var snapshot = _document.Lines.ToArray();
+        var song = _songPath;
+        try
+        {
+            if (await PrepareModelAsync(cts, "Lyric generation needs the speech model.", StartGenerateLyrics)
+                is not { } store) return;
+            _status.ShowProgress(LyricAligner.EXTRACT_STAGE, 0, cts.Cancel);
+            var progress = new Progress<(string Stage, double Fraction)>(p =>
+            {
+                if (_alignCts == cts) _status.ShowProgress(p.Stage, p.Fraction, cts.Cancel);
+            });
+            var lines = await LyricAligner.TranscribeAsync(song, new WhisperRecognizer(store.ModelPath, store.Heads), progress,
+                cts.Token);
+            // Whisper can finish normally after a cancel request; a cancel still wins.
+            cts.Token.ThrowIfCancellationRequested();
+            if (_alignCts != cts || IsDisposed) return;
+            _alignCts = null;
+            ApplyGeneratedLines(snapshot, lines);
+        }
+        catch (OperationCanceledException)
+        {
+            if (_alignCts != cts || IsDisposed) return;
+            _alignCts = null;
+            _status.ShowMessage("Lyric generation canceled.", "Try again", StartGenerateLyrics);
+        }
+        catch (Exception ex)
+        {
+            if (_alignCts != cts || IsDisposed) return;
+            _alignCts = null;
+            _status.ShowMessage($"Lyric generation failed: {ex.Message}", "Try again", StartGenerateLyrics);
+        }
+    }
+
+    /// <summary>
+    /// Replaces the lines with the generated lines, if the lines did not change while Whisper ran. The user already
+    /// agreed to the replacement before the run started.
+    /// </summary>
+    private void ApplyGeneratedLines(LyricLine[] snapshot, IReadOnlyList<LyricLine> lines)
+    {
+        if (_grid.IsCurrentCellInEditMode)
+        {
+            // Applying now would close the cell that the user types in. The user applies the lines when ready.
+            _status.ShowMessage("Generated lyrics are ready.", "Apply lyrics", () => ApplyGeneratedLines(snapshot, lines));
+            return;
+        }
+        // Compare by reference: an edit replaces the line record, even when the text is changed back.
+        var unchanged = _document.Lines.Count == snapshot.Length
+                        && _document.Lines.Select((l, i) => ReferenceEquals(l, snapshot[i])).All(same => same);
+        if (!unchanged)
+        {
+            _status.ShowMessage("Lyrics changed while Whisper listened. Lines not replaced.", "Try again",
+                StartGenerateLyrics);
+            return;
+        }
+        if (lines.Count == 0)
+        {
+            _status.ShowMessage("Whisper heard no words in this song.");
+            return;
+        }
+        var tags = _document.Tags.ToList();
+        _document.Clear();
+        foreach (var (k, v) in tags) _document.Tags[k] = v;
+        foreach (var line in lines) _document.Add(line.TimeMs, line.Text);
+        _pendingSelect = 0;
+        _status.ShowMessage($"Generated {lines.Count} lines. Correct the text, then Edit > Whisper > Generate Timings "
+                            + "can refine the times.");
+    }
+
+    /// <summary>
+    /// Edit > Reset Lyrics from File: replaces the lines with the song's lyrics tag, after a confirmation if the table
+    /// has lines. Timed tag text keeps its times; plain text gets 0:00.00.
+    /// </summary>
+    private void ResetLyricsFromFile()
+    {
+        if (_songPath is null) return;
+        CommitEdit();
+        var lyrics = SongTags.ReadLyrics(_songPath);
+        if (lyrics is null || LyricText.Lines(lyrics).Count == 0)
+        {
+            _status.ShowMessage("The song file has no lyrics tag.");
+            return;
+        }
+        if (LyricText.HasTimestamps(lyrics))
+        {
+            if (_document.Lines.Count > 0 && !ConfirmReplaceLines()) return;
+            CancelAlign();
+            ApplyImported(LrcFormat.Parse(lyrics), replaceAsked: true);
+            return;
+        }
+        if (_document.Lines.Count > 0 && !ConfirmReplaceLines()) return;
+        FillLines(LyricText.Lines(lyrics));
+        _status.ShowMessage("Lines loaded from the lyrics tag. Edit > Whisper > Generate Timings guesses their times.");
+    }
+
+    /// <summary>
+    /// Edit > Clear Lyrics: deletes every line after a confirmation. Tags stay. A running time guess or lyric
+    /// generation stops, because its result would refer to the deleted lines.
+    /// </summary>
+    private void ClearLyrics()
+    {
+        CommitEdit();
+        if (_document.Lines.Count == 0) return;
+        var clear = new TaskDialogButton("Clear");
+        var choice = TaskDialog.ShowDialog(this, new TaskDialogPage
+        {
+            Caption = APP_NAME,
+            Heading = "Delete all lines?",
+            Text = $"All {_document.Lines.Count} lines and their times are deleted.",
+            Buttons = { clear, TaskDialogButton.Cancel },
+        });
+        if (choice != clear) return;
+        FillLines([]);
+    }
+
+    // ---- Vocal preview ----
+
+    /// <summary>
+    /// Starts the vocal extraction for a song in the background, without status text. A running extraction for
+    /// another song stops. When the extraction ends, an open splash closes by itself.
+    /// </summary>
+    private void StartVocalExtraction(string song)
+    {
+        _vocalsCts?.Cancel();
+        var cts = new CancellationTokenSource();
+        _vocalsCts = cts;
+        _vocalsProgress = 0;
+        _vocalsError = null;
+        var progress = new Progress<double>(p =>
+        {
+            if (_vocalsCts != cts) return;
+            _vocalsProgress = p;
+            _vocalsSplash?.SetProgress(p);
+        });
+        _ = ExtractVocalsAsync(song, cts, progress);
+    }
+
+    private async Task ExtractVocalsAsync(string song, CancellationTokenSource cts, IProgress<double> progress)
+    {
+        try
+        {
+            var samples = await Task.Run(() =>
+            {
+                using var reader = AudioReader.Open(song);
+                return VocalExtractor.Extract(reader.Samples, progress, cts.Token, reader.TotalFrames);
+            }, cts.Token);
+            cts.Token.ThrowIfCancellationRequested();
+            if (_vocalsCts != cts || IsDisposed) return;
+            _vocalSamples = samples;
+        }
+        catch (OperationCanceledException)
+        {
+            // A new song or Dispose canceled it. Each of them already cleaned up.
+            return;
+        }
+        catch (Exception ex)
+        {
+            if (_vocalsCts != cts || IsDisposed) return;
+            _vocalsError = ex.Message;
+        }
+        _vocalsCts = null;
+        _vocalsSplash?.Finish();
+    }
+
+    /// <summary>
+    /// The Vocals toggle plays the extracted vocals in place of the song. If the extraction still runs, a modal splash
+    /// shows its progress until it ends. If the extraction failed, it starts again. Off goes back to the song at the
+    /// same position.
+    /// </summary>
+    private void OnVocalsToggled()
+    {
+        if (!_vocalsCheck.Checked)
+        {
+            if (_playback.PlaysVocals) _playback.UseVocals(null);
+            return;
+        }
+        if (_vocalSamples is { } samples)
+        {
+            PlayVocals(samples);
+            return;
+        }
+        if (_songPath is not { } song)
+        {
+            _vocalsCheck.Checked = false;
+            return;
+        }
+        if (_vocalsCts is null) StartVocalExtraction(song);
+        // The splash opens after the click on the toolbar ends.
+        BeginInvoke(ShowVocalsSplash);
+    }
+
+    private void ShowVocalsSplash()
+    {
+        if (IsDisposed || !_vocalsCheck.Checked || _vocalsSplash is not null) return;
+        if (_vocalsCts is not null)
+        {
+            using var splash = new ProgressSplash(APP_NAME, $"{LyricAligner.EXTRACT_STAGE}...");
+            splash.SetProgress(_vocalsProgress);
+            // The extraction can end before the window shows. Then it closes at once.
+            // The handler uses the sender, not the local, so that no closure holds the disposed window.
+            splash.Shown += (sender, _) =>
+            {
+                if (_vocalsCts is null && sender is ProgressSplash shown) shown.Finish();
+            };
+            _vocalsSplash = splash;
+            try
+            {
+                splash.ShowDialog(this);
+            }
+            finally
+            {
+                _vocalsSplash = null;
+            }
+        }
+        if (IsDisposed) return;
+        if (_vocalSamples is { } samples && _vocalsCheck.Checked)
+        {
+            PlayVocals(samples);
+            return;
+        }
+        _vocalsCheck.Checked = false;
+        if (_vocalsCts is null && _vocalsError is { } error) _status.ShowMessage($"Vocal extraction failed: {error}");
+    }
+
+    private void PlayVocals(float[] samples)
+    {
+        if (_playback.UseVocals(PcmMemoryStream.FromMono(samples, VocalExtractor.OUTPUT_RATE))) return;
+        _vocalsCheck.Checked = false;
+        _status.ShowMessage("Cannot play the extracted vocals.");
+    }
+
     private bool ConfirmReplaceTimes()
     {
         var replace = new TaskDialogButton("Replace times");
@@ -995,15 +1708,142 @@ public sealed class MainForm : Form
         return choice == replace;
     }
 
-    private bool AskModelDownload()
+    private static ModelStore CreateModelStore() =>
+        new(ModelStore.DefaultDirectory, HTTP, AppSettings.Load(AppSettings.DefaultPath));
+
+    // ---- Tools > Whisper ----
+
+    /// <summary>Tools > Whisper > Download Model: downloads the model, or again after a question.</summary>
+    private void DownloadModel() => _ = DownloadModelSafeAsync();
+
+    private async Task DownloadModelSafeAsync()
+    {
+        try
+        {
+            var store = CreateModelStore();
+            if (store.Exists ? !ConfirmModelRedownload() : !AskModelDownload(store.Url.Host)) return;
+            await RunModelDownloadAsync(store);
+        }
+        catch (Exception ex)
+        {
+            if (!IsDisposed) _status.ShowMessage($"Model download failed: {ex.Message}", "Try again", DownloadModel);
+        }
+    }
+
+    /// <summary>
+    /// Downloads the model with progress and Cancel in the status bar. A running time guess or download stops first,
+    /// so that only one of them uses the model file.
+    /// </summary>
+    private async Task RunModelDownloadAsync(ModelStore store)
+    {
+        if (_alignCts is { } align)
+        {
+            _alignCts = null;
+            await align.CancelAsync();
+        }
+        if (_downloadCts is { } previous)
+        {
+            _downloadCts = null;
+            await previous.CancelAsync();
+        }
+        var cts = new CancellationTokenSource();
+        _downloadCts = cts;
+        try
+        {
+            _status.ShowProgress("Downloading speech model", 0, cts.Cancel);
+            await store.DownloadAsync(new Progress<double>(p =>
+            {
+                if (_downloadCts == cts) _status.ShowProgress("Downloading speech model", p, cts.Cancel);
+            }), cts.Token);
+            if (_downloadCts != cts || IsDisposed) return;
+            _downloadCts = null;
+            _status.ShowMessage("Speech model downloaded.");
+        }
+        catch (OperationCanceledException)
+        {
+            if (_downloadCts != cts || IsDisposed) return;
+            _downloadCts = null;
+            _status.ShowMessage("Model download canceled.", "Download", DownloadModel);
+        }
+        catch (Exception ex)
+        {
+            if (_downloadCts != cts || IsDisposed) return;
+            _downloadCts = null;
+            _status.ShowMessage($"Model download failed: {ex.Message}", "Try again", DownloadModel);
+        }
+    }
+
+    /// <summary>Tools > Whisper > Check for Updates: compares the installed model with the server copy.</summary>
+    private void CheckModelUpdate() => _ = CheckModelUpdateSafeAsync();
+
+    private async Task CheckModelUpdateSafeAsync()
+    {
+        try
+        {
+            var store = CreateModelStore();
+            _status.ShowMessage("Checking for a newer speech model...");
+            var result = await store.CheckForUpdateAsync(CancellationToken.None);
+            if (IsDisposed) return;
+            switch (result)
+            {
+                case ModelUpdate.NotInstalled:
+                    _status.ShowMessage("The speech model is not installed.", "Download", DownloadModel);
+                    break;
+                case ModelUpdate.UpToDate:
+                    _status.ShowMessage("The speech model is up to date.");
+                    break;
+                case ModelUpdate.Unknown:
+                    _status.ShowMessage("The server gives no version information for the speech model.");
+                    break;
+                case ModelUpdate.UpdateAvailable:
+                    if (AskModelUpdate(store.Url.Host)) await RunModelDownloadAsync(store);
+                    else _status.ShowMessage("A newer speech model is available.", "Download", DownloadModel);
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            if (!IsDisposed) _status.ShowMessage($"Update check failed: {ex.Message}", "Try again", CheckModelUpdate);
+        }
+    }
+
+    private bool ConfirmModelRedownload()
+    {
+        var download = new TaskDialogButton("Download again");
+        var choice = TaskDialog.ShowDialog(this, new TaskDialogPage
+        {
+            Caption = APP_NAME,
+            Heading = "Download the speech model again?",
+            Text = $"The speech model is installed. A new download (about {ModelStore.APPROX_BYTES / 1_000_000} MB) "
+                   + "replaces it.",
+            Buttons = { download, TaskDialogButton.Cancel },
+        });
+        return choice == download;
+    }
+
+    private bool AskModelUpdate(string host)
+    {
+        var download = new TaskDialogButton("Download");
+        var choice = TaskDialog.ShowDialog(this, new TaskDialogPage
+        {
+            Caption = APP_NAME,
+            Heading = "A newer speech model is available.",
+            Text = $"Download it (about {ModelStore.APPROX_BYTES / 1_000_000} MB) from {host}? It replaces the "
+                   + "installed model.",
+            Buttons = { download, TaskDialogButton.Cancel },
+        });
+        return choice == download;
+    }
+
+    private bool AskModelDownload(string host)
     {
         var download = new TaskDialogButton("Download");
         var choice = TaskDialog.ShowDialog(this, new TaskDialogPage
         {
             Caption = APP_NAME,
             Heading = "Download the speech model?",
-            Text = $"Lyric alignment needs the Whisper speech model ({ModelStore.ApproxBytes / 1_000_000} MB) from "
-                   + "Hugging Face. It is stored on this computer and downloaded only once.",
+            Text = $"Lyric alignment needs the Whisper speech model (about {ModelStore.APPROX_BYTES / 1_000_000} MB) "
+                   + $"from {host}. It is stored on this computer and downloaded only once.",
             Buttons = { download, TaskDialogButton.Cancel },
         });
         return choice == download;
@@ -1021,15 +1861,16 @@ public sealed class MainForm : Form
         // Compare by reference: an edit replaces the line record, even when the text is changed back.
         var unchanged = _document.Lines.Count == snapshot.Length
                         && _document.Lines.Select((l, i) => ReferenceEquals(l, snapshot[i])).All(same => same);
-        if (!unchanged || timings.Count != snapshot.Length)
+        if (!unchanged)
         {
             _status.ShowMessage("Lyrics changed while aligning. Times not applied.", "Align again", StartAlign);
             return;
         }
-        _document.ApplyTimes(snapshot, [.. timings.Select(t => t.TimeMs)]);
+        var added = _document.ApplyAlignment(snapshot, timings);
         _pendingSelect = 0;
         var matched = timings.Count(t => t.Matched);
-        _status.ShowMessage($"Times guessed for {matched} of {timings.Count} lines. Check each line.");
+        var copies = added > 0 ? $" Added {added} repeated lines." : "";
+        _status.ShowMessage($"Times guessed for {matched} of {timings.Count} lines.{copies} Check each line.");
     }
 
     // ---- Dirty state ----
@@ -1067,8 +1908,33 @@ public sealed class MainForm : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
-        if (!ConfirmDiscard()) e.Cancel = true;
+        // Windows shutdown and other closes that the user did not start in this window get no playback question.
+        var warn = e.CloseReason == CloseReason.UserClosing;
+        if (warn && !ConfirmStopPlayback($"Closing {APP_NAME} stops playback.") || !ConfirmDiscard()) e.Cancel = true;
         base.OnFormClosing(e);
+    }
+
+    /// <summary>
+    /// Asks before an action that stops playback. Open Song and Open Project ask before the file picker. Returns true
+    /// if nothing plays, if the user turned the question off for this run of the app, or if the user goes on.
+    /// </summary>
+    private bool ConfirmStopPlayback(string action)
+    {
+        if (!_playback.IsPlaying || _skipStopWarning) return true;
+        var stop = new TaskDialogButton("Stop playback");
+        var page = new TaskDialogPage
+        {
+            Caption = APP_NAME,
+            Heading = "Stop playback?",
+            Text = action,
+            Icon = TaskDialogIcon.Warning,
+            Buttons = { stop, TaskDialogButton.Cancel },
+            DefaultButton = stop,
+            Verification = new TaskDialogVerificationCheckBox($"Do not warn again until {APP_NAME} closes"),
+        };
+        if (TaskDialog.ShowDialog(this, page) != stop) return false;
+        if (page.Verification.Checked) _skipStopWarning = true;
+        return true;
     }
 
     protected override void Dispose(bool disposing)
@@ -1078,6 +1944,8 @@ public sealed class MainForm : Form
             _peakCts?.Cancel();
             _beatCts?.Cancel();
             _alignCts?.Cancel();
+            _downloadCts?.Cancel();
+            _vocalsCts?.Cancel();
             _rowMenu.Dispose();
             _tick.Dispose();
             _playback.Dispose();

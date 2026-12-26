@@ -13,6 +13,14 @@ public sealed record BeatGrid
 
     public double Bpm { get; }
 
+    /// <summary>Beats in one bar, from the time signature. Default 4.</summary>
+    public int BeatsPerBar
+    {
+        get;
+        init => field = value >= 1 ? value
+            : throw new ArgumentOutOfRangeException(nameof(BeatsPerBar), value, "A bar needs at least 1 beat.");
+    } = 4;
+
     /// <summary>Time of one bar start (beat 1).</summary>
     public double OffsetMs { get; }
 
@@ -39,14 +47,24 @@ public sealed record BeatGrid
     }
 
     /// <summary>
-    /// Every beat in [0, durationMs]. A beat is a bar start when its index from the offset is a multiple of 4.
+    /// Every beat in [0, durationMs]. A beat is a bar start when its index from the offset is a multiple of
+    /// <see cref="BeatsPerBar"/>.
     /// </summary>
     public IEnumerable<(long Ms, bool IsBar)> Beats(long durationMs)
     {
         var first = (long)Math.Ceiling(-OffsetMs / BeatMs);
         var last = (long)Math.Floor((durationMs - OffsetMs) / BeatMs);
-        for (var k = first; k <= last; k++) yield return (Round(OffsetMs + k * BeatMs), (k % 4 + 4) % 4 == 0);
+        for (var k = first; k <= last; k++) yield return (Round(OffsetMs + k * BeatMs), IsBarIndex(k));
     }
+
+    /// <summary>Every beat in [fromMs, toMs), not rounded.</summary>
+    public IEnumerable<(double Ms, bool IsBar)> BeatsBetween(double fromMs, double toMs)
+    {
+        var first = (long)Math.Ceiling((fromMs - OffsetMs) / BeatMs);
+        for (var k = first; OffsetMs + k * BeatMs < toMs; k++) yield return (OffsetMs + k * BeatMs, IsBarIndex(k));
+    }
+
+    private bool IsBarIndex(long k) => (k % BeatsPerBar + BeatsPerBar) % BeatsPerBar == 0;
 
     private double Step(double division)
     {

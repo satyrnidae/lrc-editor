@@ -59,6 +59,29 @@ public sealed class BeatGridTests
         Assert.Equal([false, false, false, true], beats.Select(b => b.IsBar));
     }
 
+    [Fact]
+    public void Beats_ThreeBeatsPerBar_BarEveryThird()
+    {
+        var beats = (new BeatGrid(120, 0) { BeatsPerBar = 3 }).Beats(2500).ToList();
+        Assert.Equal([true, false, false, true, false, false], beats.Select(b => b.IsBar));
+    }
+
+    [Fact]
+    public void BeatsPerBar_DefaultsToFour() => Assert.Equal(4, G.BeatsPerBar);
+
+    [Fact]
+    public void BeatsPerBar_RejectsZero() =>
+        Assert.Throws<ArgumentOutOfRangeException>(() => G with { BeatsPerBar = 0 });
+
+    [Fact]
+    public void BeatsBetween_ListsBeatsInRange()
+    {
+        // Beats at 250, 750, 1250; the range [700, 1300) holds 750 and 1250.
+        var beats = G.BeatsBetween(700, 1300).ToList();
+        Assert.Equal([750.0, 1250.0], beats.Select(b => b.Ms));
+        Assert.Equal([false, false], beats.Select(b => b.IsBar));
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(-1)]
