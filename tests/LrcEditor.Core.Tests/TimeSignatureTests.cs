@@ -1,31 +1,27 @@
-// Tests for TimeSignature: parsing of "beats/unit" text and the allowed ranges.
+// Tests for TimeSignature: the allowed ranges of beats and note value, and the text form.
 namespace LrcEditor.Core.Tests;
 
 public sealed class TimeSignatureTests
 {
     [Theory]
-    [InlineData("4/4", 4, 4)]
-    [InlineData("6/8", 6, 8)]
-    [InlineData(" 3 / 4 ", 3, 4)]
-    [InlineData("12/16", 12, 16)]
-    public void TryParse_Valid(string text, int beats, int unit)
-    {
-        Assert.True(TimeSignature.TryParse(text, out var sig));
-        Assert.Equal(new TimeSignature(beats, unit), sig);
-    }
-
-    [Theory]
-    [InlineData("0/4")]
-    [InlineData("33/4")]
-    [InlineData("4/3")]
-    [InlineData("4")]
-    [InlineData("a/b")]
-    [InlineData("")]
-    public void TryParse_Invalid(string text) => Assert.False(TimeSignature.TryParse(text, out _));
+    [InlineData(1, 1, true)]
+    [InlineData(24, 24, true)]
+    [InlineData(7, 3, true)]
+    [InlineData(6, 8, true)]
+    [InlineData(0, 4, false)]
+    [InlineData(25, 4, false)]
+    [InlineData(4, 0, false)]
+    [InlineData(4, 25, false)]
+    [InlineData(4, 32, false)]
+    public void IsValid_OneToTwentyFour(int beats, int unit, bool valid) =>
+        Assert.Equal(valid, TimeSignature.IsValid(beats, unit));
 
     [Fact]
     public void Default_IsFourFour() => Assert.Equal("4/4", TimeSignature.DEFAULT.ToString());
 
     [Fact]
-    public void Ctor_RejectsBadUnit() => Assert.Throws<ArgumentOutOfRangeException>(() => new TimeSignature(4, 5));
+    public void Ctor_RejectsUnitOverMax() => Assert.Throws<ArgumentOutOfRangeException>(() => new TimeSignature(4, 25));
+
+    [Fact]
+    public void Ctor_RejectsBeatsOverMax() => Assert.Throws<ArgumentOutOfRangeException>(() => new TimeSignature(25, 4));
 }

@@ -13,17 +13,21 @@ public static class MetronomeClicks
     /// <summary>
     /// Adds clicks to interleaved samples that start at startMs in the song. Each click sample depends only on its
     /// frame number from the beat, so that a run of buffers sounds the same as one large buffer. Results are clamped
-    /// to [-1, 1].
+    /// to [-1, 1]. Speed is song seconds per buffer second, for a buffer after the tempo stage. A beat goes to the
+    /// output frame of its song time, and the click keeps its sound and length at every speed.
     /// </summary>
-    public static void Mix(Span<float> buffer, int channels, int rate, double startMs, BeatGrid grid)
+    public static void Mix(Span<float> buffer, int channels, int rate, double startMs, BeatGrid grid,
+        double speed = 1)
     {
         var frames = buffer.Length / channels;
-        var startFrame = (long)Math.Round(startMs * rate / 1000);
+        // Frames count output time: one output frame holds speed / rate song seconds.
+        var framesPerSongMs = rate / 1000.0 / speed;
+        var startFrame = (long)Math.Round(startMs * framesPerSongMs);
         var clickFrames = (int)(CLICK_MS * rate / 1000);
-        var endMs = startMs + frames * 1000.0 / rate;
-        foreach (var (beatMs, isBar) in grid.BeatsBetween(startMs - CLICK_MS, endMs))
+        var endMs = startMs + frames / framesPerSongMs;
+        foreach (var (beatMs, isBar) in grid.BeatsBetween(startMs - CLICK_MS * speed, endMs))
         {
-            var beatFrame = (long)Math.Round(beatMs * rate / 1000);
+            var beatFrame = (long)Math.Round(beatMs * framesPerSongMs);
             var hz = isBar ? BAR_HZ : BEAT_HZ;
             var level = isBar ? BAR_LEVEL : BEAT_LEVEL;
             var from = Math.Max(0, beatFrame - startFrame);

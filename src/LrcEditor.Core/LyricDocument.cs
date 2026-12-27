@@ -11,6 +11,19 @@ public sealed class LyricDocument
 
     public event Action? Changed;
 
+    /// <summary>A copy of the lines and the tags, for undo.</summary>
+    public DocumentSnapshot Snapshot() => new(_lines, Tags);
+
+    /// <summary>Replaces the lines and the tags with those of the snapshot. Fires one Changed event.</summary>
+    public void Restore(DocumentSnapshot snapshot)
+    {
+        _lines.Clear();
+        _lines.AddRange(snapshot.Lines);
+        Tags.Clear();
+        foreach (var (key, value) in snapshot.Tags) Tags[key] = value;
+        Changed?.Invoke();
+    }
+
     /// <summary>Inserts after every line whose time is not greater than <paramref name="timeMs"/>.</summary>
     public int Add(long timeMs, string text = "")
     {
@@ -76,12 +89,19 @@ public sealed class LyricDocument
     /// <paramref name="firstTimeMs"/>. The other copies keep their time offset from that line. Times are clamped to
     /// [0, durationMs]. Returns the indices of the copies, ascending.
     /// </summary>
-    public IReadOnlyList<int> Duplicate(IReadOnlyList<int> indices, long firstTimeMs, long durationMs)
+    public IReadOnlyList<int> Duplicate(IReadOnlyList<int> indices, long firstTimeMs, long durationMs) =>
+        InsertLines([.. indices.Select(i => _lines[i])], firstTimeMs, durationMs);
+
+    /// <summary>
+    /// Adds a new line for each given line. The first given line goes to <paramref name="firstTimeMs"/>, and the
+    /// others keep their time offset from it. Times are clamped to [0, durationMs]. Returns the indices of the new
+    /// lines, ascending. Fires one Changed event.
+    /// </summary>
+    public IReadOnlyList<int> InsertLines(IReadOnlyList<LyricLine> lines, long firstTimeMs, long durationMs)
     {
-        if (indices.Count == 0) return [];
-        var originals = indices.Select(i => _lines[i]).ToArray();
-        var offset = firstTimeMs - originals[0].TimeMs;
-        var copies = originals
+        if (lines.Count == 0) return [];
+        var offset = firstTimeMs - lines[0].TimeMs;
+        var copies = lines
             .Select(l => InsertCopy(l with { TimeMs = Math.Clamp(l.TimeMs + offset, 0, Math.Max(0, durationMs)) }))
             .ToArray();
         Changed?.Invoke();
@@ -106,6 +126,41 @@ public sealed class LyricDocument
             .ToArray();
         Changed?.Invoke();
         return [.. moved.Select(m => _lines.FindIndex(l => ReferenceEquals(l, m))).Order()];
+    }
+
+    /// <summary>
+    /// Gives the lines at <paramref name="indices"/>, in line order, the times of the first line plus each offset.
+    /// Times are clamped to [0, durationMs]. Returns the new indices of the lines, ascending. Fires one Changed event.
+    /// </summary>
+    public IReadOnlyList<int> ApplyOffsets(IReadOnlyList<int> indices, IReadOnlyList<long> offsets, long durationMs)
+    {
+        if (indices.Count != offsets.Count)
+            throw new ArgumentException("Each line needs one offset.", nameof(offsets));
+        if (indices.Count == 0) return [];
+        var originals = indices.Order().Select(i => _lines[i]).ToArray();
+        var first = originals[0].TimeMs;
+        foreach (var line in originals) _lines.RemoveAt(_lines.FindIndex(l => ReferenceEquals(l, line)));
+        var moved = originals
+            .Select((l, i) => InsertCopy(l with { TimeMs = Math.Clamp(first + offsets[i], 0, Math.Max(0, durationMs)) }))
+            .ToArray();
+        Changed?.Invoke();
+        return [.. moved.Select(m => _lines.FindIndex(l => ReferenceEquals(l, m))).Order()];
+    }
+
+    /// <summary>
+    /// Sets the time of the lines at <paramref name="indices"/> to 0. The lines keep their order among themselves and
+    /// follow the lines that are already at 0. Returns the new indices, ascending. If every given line is already at
+    /// 0, nothing changes and no Changed event fires.
+    /// </summary>
+    public IReadOnlyList<int> ClearTimes(IReadOnlyList<int> indices)
+    {
+        if (indices.Count == 0) return [];
+        var originals = indices.Order().Select(i => _lines[i]).ToArray();
+        if (originals.All(l => l.TimeMs == 0)) return [.. indices.Order()];
+        foreach (var line in originals) _lines.RemoveAt(_lines.FindIndex(l => ReferenceEquals(l, line)));
+        var cleared = originals.Select(l => InsertCopy(l with { TimeMs = 0 })).ToArray();
+        Changed?.Invoke();
+        return [.. cleared.Select(c => _lines.FindIndex(l => ReferenceEquals(l, c))).Order()];
     }
 
     private LyricLine InsertCopy(LyricLine copy)

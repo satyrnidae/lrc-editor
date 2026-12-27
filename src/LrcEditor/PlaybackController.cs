@@ -203,24 +203,25 @@ public sealed class PlaybackController : IDisposable
     }
 
     /// <summary>
-    /// Builds the output chain: stream, metronome, then the SoundTouch tempo stage if the speed is not 1. At speed 1
-    /// the stage is left out, so that normal playback has no extra processing or delay.
+    /// Builds the output chain: stream, the SoundTouch tempo stage if the speed is not 1, then the metronome. At speed
+    /// 1 the stage is left out, so that normal playback has no extra processing or delay.
     /// </summary>
     private (WaveOut Output, MetronomeSampleProvider Metronome, TempoSampleProvider? Stretch) CreateOutput(
         WaveStream stream)
     {
         var output = new WaveOut { BufferMilliseconds = 50 };
-        var metronome = new MetronomeSampleProvider(stream.ToSampleProvider(), stream)
+        var samples = stream.ToSampleProvider();
+        var stretch = PlaybackSpeed.Same(_speed, 1) ? null : new TempoSampleProvider(samples, _speed);
+        // Clicks go in after the tempo stage, so that SoundTouch does not smear them. The metronome places them at
+        // the output time of each beat.
+        var metronome = new MetronomeSampleProvider(stretch ?? samples, stream, stretch is null ? 1 : _speed)
         {
             Enabled = _metronomeOn,
             Grid = _metronomeGrid,
         };
-        // Clicks go in before the tempo stage, so that they stay on the beats of the slowed or faster song.
-        var stretch = PlaybackSpeed.Same(_speed, 1) ? null : new TempoSampleProvider(metronome, _speed);
         try
         {
-            if (stretch is null) output.Init(metronome);
-            else output.Init(stretch);
+            output.Init(metronome);
         }
         catch
         {
@@ -285,8 +286,9 @@ public sealed class PlaybackController : IDisposable
             _startBytes = _output.GetPosition();
         }
         _stream.CurrentTime = TimeSpan.FromMilliseconds(ms);
-        // The tempo stage still holds samples from before the seek.
+        // The tempo stage still holds samples from before the seek, and the metronome counts from the old time.
         _stretch?.Clear();
+        _metronome?.Resync();
         _baseMs = ms;
         if (resume) _output.Play();
     }

@@ -59,6 +59,39 @@ public sealed class MetronomeClicksTests
     }
 
     [Fact]
+    public void Mix_HalfSpeed_ClickAtOutputTimeOfBeat()
+    {
+        // At 0.5x, the beat at 500 ms of song time plays at 1000 ms of output time.
+        var buffer = new float[RATE * 1500 / 1000];
+        MetronomeClicks.Mix(buffer, 1, RATE, 0, GRID, 0.5);
+        Assert.Equal(0f, Peak(buffer, RATE * 100 / 1000, RATE * 1000 / 1000));
+        Assert.True(Peak(buffer, RATE * 1000 / 1000, RATE * 1010 / 1000) > 0.1f);
+    }
+
+    [Fact]
+    public void Mix_HalfSpeed_ClickKeepsItsLength()
+    {
+        // The click lasts 30 ms of output time at any speed, so it is silent 40 ms after the beat.
+        var buffer = new float[RATE * 1500 / 1000];
+        MetronomeClicks.Mix(buffer, 1, RATE, 0, GRID, 0.5);
+        Assert.Equal(0f, Peak(buffer, RATE * 1040 / 1000, RATE * 1500 / 1000));
+    }
+
+    [Fact]
+    public void Mix_DoubleSpeed_SplitBuffersMatchOneBuffer()
+    {
+        // Each 50 ms output buffer holds 100 ms of song time at 2x.
+        var whole = new float[RATE / 10 * 2];
+        MetronomeClicks.Mix(whole, 2, RATE, 490, GRID, 2);
+        var first = new float[RATE / 20 * 2];
+        var second = new float[RATE / 20 * 2];
+        MetronomeClicks.Mix(first, 2, RATE, 490, GRID, 2);
+        MetronomeClicks.Mix(second, 2, RATE, 590, GRID, 2);
+        float[] joined = [.. first, .. second];
+        Assert.Equal(whole, joined);
+    }
+
+    [Fact]
     public void Mix_StereoWritesBothChannels()
     {
         var buffer = new float[RATE / 100 * 2];
