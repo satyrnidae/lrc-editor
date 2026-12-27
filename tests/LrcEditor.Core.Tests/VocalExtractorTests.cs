@@ -4,14 +4,14 @@ namespace LrcEditor.Core.Tests;
 
 public sealed class VocalExtractorTests
 {
-    private const int Rate = 44100;
+    private const int RATE = 44100;
 
     private static float[] Stereo(int seconds, Func<double, (double L, double R)> f)
     {
-        var data = new float[seconds * Rate * 2];
-        for (var i = 0; i < seconds * Rate; i++)
+        var data = new float[seconds * RATE * 2];
+        for (var i = 0; i < seconds * RATE; i++)
         {
-            var (l, r) = f((double)i / Rate);
+            var (l, r) = f((double)i / RATE);
             data[2 * i] = (float)l;
             data[2 * i + 1] = (float)r;
         }
@@ -19,7 +19,7 @@ public sealed class VocalExtractorTests
     }
 
     /// <summary>Goertzel amplitude estimate at one frequency over the middle half of the signal.</summary>
-    private static double ToneLevel(float[] x, double hz, int rate = VocalExtractor.OutputRate)
+    private static double ToneLevel(float[] x, double hz, int rate = VocalExtractor.OUTPUT_RATE)
     {
         int from = x.Length / 4, to = 3 * x.Length / 4;
         double w = 2 * Math.PI * hz / rate, c = 2 * Math.Cos(w), s1 = 0, s2 = 0;
@@ -33,7 +33,7 @@ public sealed class VocalExtractorTests
     }
 
     private static float[] Run(float[] data, int channels) =>
-        VocalExtractor.Extract(new ArraySampleProvider(data, channels, Rate), null, CancellationToken.None);
+        VocalExtractor.Extract(new ArraySampleProvider(data, channels), null, CancellationToken.None);
 
     [Fact]
     public void Extract_KeepsCenterRemovesHardPanned()
@@ -43,6 +43,27 @@ public sealed class VocalExtractorTests
             0.3 * Math.Sin(2 * Math.PI * 440 * t))), 2);
         Assert.InRange(v.Length, 3 * 16000 - 512, 3 * 16000 + 512);
         Assert.True(ToneLevel(v, 3000) < 0.1 * ToneLevel(v, 440), $"{ToneLevel(v, 3000)} vs {ToneLevel(v, 440)}");
+    }
+
+    [Fact]
+    public void Split_Stereo_MixKeepsHardPanned()
+    {
+        // Center 440 Hz in both channels; 3000 Hz only in the left channel. The mix is (L + R) / 2.
+        var data = Stereo(3, t => (0.3 * Math.Sin(2 * Math.PI * 440 * t) + 0.3 * Math.Sin(2 * Math.PI * 3000 * t),
+            0.3 * Math.Sin(2 * Math.PI * 440 * t)));
+        var split = VocalExtractor.Split(new ArraySampleProvider(data, 2), null, CancellationToken.None);
+        Assert.NotNull(split.Mix);
+        Assert.Equal(split.Vocals.Length, split.Mix.Length);
+        var ratio = ToneLevel(split.Mix, 3000) / ToneLevel(split.Mix, 440);
+        Assert.InRange(ratio, 0.4, 0.6);
+    }
+
+    [Fact]
+    public void Split_Mono_HasNoMix()
+    {
+        var data = new float[RATE];
+        var split = VocalExtractor.Split(new ArraySampleProvider(data), null, CancellationToken.None);
+        Assert.Null(split.Mix);
     }
 
     [Fact]
@@ -72,9 +93,32 @@ public sealed class VocalExtractorTests
     }
 
     [Fact]
+    public void Extract_LongStereo_AllocatesLittleMoreThanTheOutput()
+    {
+        // 60 s of stereo at 44.1 kHz. The 16 kHz mono output is 3.84 MB. Whole-song buffers would allocate about 40 MB.
+        var source = new ArraySampleProvider(Stereo(60, t => (0.3 * Math.Sin(2 * Math.PI * 440 * t),
+            0.2 * Math.Sin(2 * Math.PI * 660 * t))), 2);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var v = VocalExtractor.Extract(source, null, CancellationToken.None);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.InRange(v.Length, 60 * 16000 - 512, 60 * 16000 + 512);
+        Assert.True(allocated < 16_000_000, $"allocated {allocated / 1_000_000.0:F1} MB");
+    }
+
+    [Fact]
+    public void Extract_ReportsReadProgressWithTotalFrames()
+    {
+        var reports = new List<double>();
+        VocalExtractor.Extract(new ArraySampleProvider(Stereo(4, t => (Math.Sin(t * 3000), 0)), 2),
+            new SyncProgress(reports.Add), CancellationToken.None, 4L * RATE);
+        Assert.Contains(reports, r => r is > 0.2 and < 0.8);
+        Assert.Equal(1.0, reports[^1], 3);
+    }
+
+    [Fact]
     public void Extract_Mono_Resamples()
     {
-        var v = Run(new float[Rate * 2], 1);
+        var v = Run(new float[RATE * 2], 1);
         Assert.InRange(v.Length, 32000 - 512, 32000 + 512);
     }
 
@@ -83,7 +127,7 @@ public sealed class VocalExtractorTests
     {
         var last = 0.0;
         var progress = new SyncProgress(p => last = p);
-        VocalExtractor.Extract(new ArraySampleProvider(Stereo(1, t => (Math.Sin(t * 3000), 0)), 2, Rate), progress,
+        VocalExtractor.Extract(new ArraySampleProvider(Stereo(1, t => (Math.Sin(t * 3000), 0)), 2), progress,
             CancellationToken.None);
         Assert.Equal(1.0, last, 3);
     }
@@ -91,7 +135,7 @@ public sealed class VocalExtractorTests
     [Fact]
     public void Extract_Canceled_Throws() =>
         Assert.ThrowsAny<OperationCanceledException>(() => VocalExtractor.Extract(
-            new ArraySampleProvider(new float[Rate * 4], 2, Rate), null, new CancellationToken(true)));
+            new ArraySampleProvider(new float[RATE * 4], 2), null, new CancellationToken(true)));
 
     private sealed class SyncProgress(Action<double> report) : IProgress<double>
     {

@@ -27,6 +27,28 @@ public sealed record PeakData(float[] Min, float[] Max)
 
 public static class PeakCalculator
 {
+    /// <summary>
+    /// Peaks of mono samples in memory, for example the extracted vocals. The bucket rule is that of Compute.
+    /// </summary>
+    public static PeakData FromMono(float[] samples, int bucketCount) =>
+        Compute(new MonoArrayProvider(samples), samples.Length, bucketCount, null, CancellationToken.None);
+
+    /// <summary>Reads a float array as mono samples. The rate only fills the format; Compute does not use it.</summary>
+    private sealed class MonoArrayProvider(float[] samples) : ISampleProvider
+    {
+        private int _position;
+
+        public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(VocalExtractor.OUTPUT_RATE, 1);
+
+        public int Read(Span<float> buffer)
+        {
+            var count = Math.Min(buffer.Length, samples.Length - _position);
+            samples.AsSpan(_position, count).CopyTo(buffer);
+            _position += count;
+            return count;
+        }
+    }
+
     private const int BLOCK_SAMPLES = 4096;
 
     /// <summary>

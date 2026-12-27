@@ -10,8 +10,15 @@ public static class BeatDetector
     private const int FRAME_SIZE = 1 << FFT_ORDER;
     private const double MIN_BPM = 60;
     private const double MAX_BPM = 200;
-    private const double PRIOR_CENTER_BPM = 120;
-    private const double PRIOR_SIGMA_OCTAVES = 1.0;
+    // Tempos from 100 to 180 BPM get full weight. Outside, the weight falls as a Gaussian of the distance in octaves
+    // from the range.
+    private const double PREFERRED_LOW_BPM = 100;
+    private const double PREFERRED_HIGH_BPM = 180;
+    private const double PRIOR_SIGMA_OCTAVES = 0.5;
+
+    // A tempo below the preferred range doubles if the onsets at half the beat length correlate at least this much,
+    // relative to the onsets one beat apart. Hits between the beats then make the faster pulse the beat.
+    private const double HALF_BEAT_RATIO = 0.5;
     private const double MIN_SECONDS = 5;
     private const double SILENCE_FLUX = 1e-4;
     private const double MIN_RMS = 1e-3;
@@ -142,21 +149,24 @@ public static class BeatDetector
         return env;
     }
 
-    /// <summary>Autocorrelation over the 60-200 BPM lags, weighted by a log-Gaussian prior around 120 BPM.</summary>
+    /// <summary>
+    /// Autocorrelation over the 60-200 BPM lags, weighted to favor 100-180 BPM. A tempo below 100 BPM doubles if the
+    /// onsets also fall on the half beats, as long as the double stays at or below 180 BPM.
+    /// </summary>
     private static double? CoarseTempo(double[] env, double framesPerSecond, CancellationToken ct)
     {
         var minLag = (int)Math.Floor(framesPerSecond * 60 / MAX_BPM);
         var maxLag = (int)Math.Ceiling(framesPerSecond * 60 / MIN_BPM);
         if (maxLag + 2 >= env.Length) return null;
+        var raw = new double[maxLag + 2];
         var scores = new double[maxLag + 2];
         for (var lag = Math.Max(1, minLag - 1); lag <= maxLag + 1; lag++)
         {
             ct.ThrowIfCancellationRequested();
             double sum = 0;
             for (var t = 0; t + lag < env.Length; t++) sum += env[t] * env[t + lag];
-            var bpm = framesPerSecond * 60 / lag;
-            var octaves = Math.Log2(bpm / PRIOR_CENTER_BPM) / PRIOR_SIGMA_OCTAVES;
-            scores[lag] = sum / (env.Length - lag) * Math.Exp(-0.5 * octaves * octaves);
+            raw[lag] = sum / (env.Length - lag);
+            scores[lag] = raw[lag] * TempoWeight(framesPerSecond * 60 / lag);
         }
         var best = -1;
         for (var lag = minLag; lag <= maxLag; lag++)
@@ -167,7 +177,23 @@ public static class BeatDetector
         double a = scores[best - 1], b = scores[best], c = scores[best + 1];
         var denom = a - 2 * b + c;
         var shift = denom == 0 ? 0 : Math.Clamp(0.5 * (a - c) / denom, -0.5, 0.5);
-        return framesPerSecond * 60 / (best + shift);
+        var coarse = framesPerSecond * 60 / (best + shift);
+        if (coarse >= PREFERRED_LOW_BPM || coarse * 2 > PREFERRED_HIGH_BPM) return coarse;
+
+        // The half lag can fall between two integer lags, so the best of the three nearest counts.
+        var half = (int)Math.Round((best + shift) / 2);
+        var halfScore = Math.Max(raw[half - 1], Math.Max(raw[half], raw[half + 1]));
+        return halfScore >= HALF_BEAT_RATIO * raw[best] ? coarse * 2 : coarse;
+    }
+
+    /// <summary>1 from 100 to 180 BPM, else a Gaussian of the distance in octaves from the nearer end.</summary>
+    private static double TempoWeight(double bpm)
+    {
+        var octaves = bpm < PREFERRED_LOW_BPM ? Math.Log2(PREFERRED_LOW_BPM / bpm)
+            : bpm > PREFERRED_HIGH_BPM ? Math.Log2(bpm / PREFERRED_HIGH_BPM)
+            : 0;
+        var z = octaves / PRIOR_SIGMA_OCTAVES;
+        return Math.Exp(-0.5 * z * z);
     }
 
     /// <summary>

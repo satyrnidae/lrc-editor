@@ -1,0 +1,17 @@
+# Build output
+bin/
+obj/
+artifacts/
+TestResults/
+
+# IDE state
+.vs/
+.idea/
+*.user
+
+# Agent workspace
+.superpowers/
+
+# Editor settings and agent plans
+.vscode/
+docs/superpowers/

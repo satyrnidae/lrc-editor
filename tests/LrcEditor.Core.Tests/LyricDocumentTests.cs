@@ -19,6 +19,25 @@ public class LyricDocumentTests
     }
 
     [Fact]
+    public void ResetTimes_SetsEveryTimeToZeroAndKeepsOrder()
+    {
+        var doc = Make(20, 10, 30);
+        doc.ResetTimes();
+        Assert.Equal([0, 0, 0], doc.Lines.Select(l => l.TimeMs));
+        Assert.Equal(["t10", "t20", "t30"], doc.Lines.Select(l => l.Text));
+    }
+
+    [Fact]
+    public void ResetTimes_FiresChangedOnce()
+    {
+        var doc = Make(20, 10);
+        var count = 0;
+        doc.Changed += () => count++;
+        doc.ResetTimes();
+        Assert.Equal(1, count);
+    }
+
+    [Fact]
     public void Add_SameTime_GoesAfterExisting()
     {
         var doc = new LyricDocument();

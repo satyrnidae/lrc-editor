@@ -9,6 +9,9 @@ internal sealed class ArraySampleProvider(float[] data, int channels = 1, int ra
     private int _pos;
     public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(rate, channels);
 
+    /// <summary>The next sample to read. Setting it stands in for a seek.</summary>
+    public int Position { get => _pos; set => _pos = value; }
+
     public int Read(Span<float> buffer)
     {
         var n = Math.Min(buffer.Length, data.Length - _pos);
@@ -20,6 +23,18 @@ internal sealed class ArraySampleProvider(float[] data, int channels = 1, int ra
 
 public class PeakCalculatorTests
 {
+    [Fact]
+    public void FromMono_SplitsSamplesIntoBuckets()
+    {
+        var p = PeakCalculator.FromMono([0.1f, -0.2f, 0.3f, -0.4f], 2);
+        Assert.Equal([-0.2f, -0.4f], p.Min);
+        Assert.Equal([0.1f, 0.3f], p.Max);
+    }
+
+    [Fact]
+    public void FromMono_Empty_GivesZeroBuckets() =>
+        Assert.Equal([0f, 0f], PeakCalculator.FromMono([], 2).Max);
+
     [Fact]
     public void Constant_GivesConstantPeaks()
     {

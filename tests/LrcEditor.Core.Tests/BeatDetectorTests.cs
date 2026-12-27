@@ -69,6 +69,45 @@ public sealed class BeatDetectorTests
         Assert.True(Math.Min(err, beat - err) < 20, $"phase error {err:F1} ms");
     }
 
+    /// <summary>
+    /// A kick at <paramref name="kickBpm"/> and a quieter hat halfway between kicks, so the pulse is twice as fast.
+    /// </summary>
+    private static float[] KickAndHalfBeatHat(double kickBpm, double offsetMs, double hatLevel, double seconds = 30)
+    {
+        var data = new float[(int)(seconds * RATE)];
+        var half = 30000.0 / kickBpm;
+        var n = 0;
+        for (var t = offsetMs; t < seconds * 1000; t += half, n++)
+        {
+            var start = (int)(t * RATE / 1000);
+            var level = n % 2 == 0 ? 0.8 : 0.8 * hatLevel;
+            for (var i = 0; i < RATE / 100 && start + i < data.Length; i++)
+                data[start + i] += (float)(level * Math.Sin(2 * Math.PI * 1000 * i / RATE));
+        }
+        return data;
+    }
+
+    [Theory]
+    [InlineData(70, 0.5)]
+    [InlineData(80, 0.4)]
+    [InlineData(88, 0.6)]
+    public void Detect_SlowBeatWithHalfBeatHits_PrefersDoubleTempo(double kickBpm, double hatLevel)
+    {
+        var data = KickAndHalfBeatHat(kickBpm, 200, hatLevel);
+        var g = BeatDetector.Detect(new ArraySampleProvider(data), data.Length, CancellationToken.None);
+        Assert.NotNull(g);
+        Assert.InRange(g.Bpm, kickBpm * 2 - 0.5, kickBpm * 2 + 0.5);
+    }
+
+    [Fact]
+    public void Detect_SlowBeatWithFaintHalfBeatHits_KeepsSlowTempo()
+    {
+        var data = KickAndHalfBeatHat(70, 200, 0.05);
+        var g = BeatDetector.Detect(new ArraySampleProvider(data), data.Length, CancellationToken.None);
+        Assert.NotNull(g);
+        Assert.InRange(g.Bpm, 69.5, 70.5);
+    }
+
     [Theory]
     [InlineData(192000)]
     [InlineData(176400)]

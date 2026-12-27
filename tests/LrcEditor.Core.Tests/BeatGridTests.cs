@@ -59,10 +59,50 @@ public sealed class BeatGridTests
         Assert.Equal([false, false, false, true], beats.Select(b => b.IsBar));
     }
 
+    [Fact]
+    public void Beats_ThreeBeatsPerBar_BarEveryThird()
+    {
+        var beats = (new BeatGrid(120, 0) { BeatsPerBar = 3 }).Beats(2500).ToList();
+        Assert.Equal([true, false, false, true, false, false], beats.Select(b => b.IsBar));
+    }
+
+    [Fact]
+    public void BeatsPerBar_DefaultsToFour() => Assert.Equal(4, G.BeatsPerBar);
+
+    [Fact]
+    public void BeatsPerBar_RejectsZero() =>
+        Assert.Throws<ArgumentOutOfRangeException>(() => G with { BeatsPerBar = 0 });
+
+    [Fact]
+    public void BeatsBetween_ListsBeatsInRange()
+    {
+        // Beats at 250, 750, 1250; the range [700, 1300) holds 750 and 1250.
+        var beats = G.BeatsBetween(700, 1300).ToList();
+        Assert.Equal([750.0, 1250.0], beats.Select(b => b.Ms));
+        Assert.Equal([false, false], beats.Select(b => b.IsBar));
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(-1)]
     [InlineData(double.NaN)]
     [InlineData(double.PositiveInfinity)]
     public void Ctor_RejectsBadBpm(double bpm) => Assert.Throws<ArgumentOutOfRangeException>(() => new BeatGrid(bpm, 0));
+
+    [Fact]
+    public void Subdivisions_EighthGrid_GivesPointsBetweenBeats() =>
+        // G: 500 ms beats from 250. Half-beat points that are not beats: 0, 500, 1000.
+        Assert.Equal([0L, 500L, 1000L], G.Subdivisions(1100, 0.5));
+
+    [Fact]
+    public void Subdivisions_ThirtySecondGrid_SkipsBeats() =>
+        Assert.Equal([313L, 375L, 438L, 500L, 563L, 625L, 688L], G.Subdivisions(750, 0.125).Where(ms => ms > 250));
+
+    [Fact]
+    public void Subdivisions_SixtyFourthGrid_GivesFifteenPointsPerBeat() =>
+        // A beat holds 16 sixty-fourth notes. The first one is the beat itself.
+        Assert.Equal(15, G.Subdivisions(5000, 0.0625).Count(ms => ms is > 250 and < 750));
+
+    [Fact]
+    public void Subdivisions_WholeBeat_IsEmpty() => Assert.Empty(G.Subdivisions(5000, 1));
 }
