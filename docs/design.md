@@ -126,7 +126,7 @@ File  Edit  Tools (standard menu bar under the title bar)
   the waveform taller and the table shorter. Dragging it down shrinks the waveform back, but never below its
   starting height. The table keeps at least 80 pixels. The height is not saved.
 - **Waveform:** the song is decoded once into 200 min/max peak pairs per second. Each pixel column takes the min and
-  max of the pairs in its time range. Click seeks. See `docs/superpowers/specs/2026-12-25-waveform-zoom-design.md`.
+  max of the pairs in its time range. Click seeks.
   - The wheel zooms around the pointer, from the whole song down to 2 s. Shift+wheel or a sideways wheel scrolls.
   - A scroll bar under the waveform shows while zoomed. A double-click fits the whole song.
   - When the playhead moves out of a zoomed view, the view pages so that the playhead is 10 % from the left edge.
@@ -173,7 +173,7 @@ File  Edit  Tools (standard menu bar under the title bar)
   - Lines with the same trimmed text become one line with all their timestamps, for example
     `[00:21.10][00:45.10]chorus`. Merged lines are ordered by their first timestamp.
 - **Import:** read `.lrc`. See the rules below.
-- **Unsynced lyrics:** see `docs/superpowers/specs/2026-12-25-lyric-align-design.md`.
+- **Unsynced lyrics:** lyrics without times, and how the tool gives them times.
   - Open song closes the current project first: its lines, tags and path go away, after the save prompt. The save
     prompt comes before the file picker. If the song does not open, the project stays.
   - A song opened without a project fills the empty table from its unsynced lyrics tag at 0:00.00.
@@ -200,7 +200,7 @@ File  Edit  Tools (standard menu bar under the title bar)
   - Whisper reads 10 s windows of the vocals and of the plain mix, in the language of the lyric text. Each 5 s slot
     keeps the transcript that hears more lyric words. Two passes take about twice the time of one.
   - If the singer repeats lines that the lyrics write once, such as a chorus, the aligner adds timed copies of
-    those lines. See `docs/superpowers/specs/2026-12-25-lyric-repeats-design.md`.
+    those lines.
   - Edit > Unsynced lyrics... opens a window with a "Source:" label and two tabs, Tags and Editor. Editor is shown
     first. Both are plain-text views with line numbers.
     - Tags shows the lyrics tag of the song file, read only. A song without the tag shows an empty view and says so.
@@ -224,7 +224,7 @@ File  Edit  Tools (standard menu bar under the title bar)
     (an absolute http or https URL) and `modelFileName` (a file name without a folder). The key `modelHeads` gives
     the model size for the word times, for example `Base`, `SmallEn`, `Medium` or `LargeV3`. It must match the model
     at `modelUrl`. The default is `Small`, which matches the default model. An unknown size is an error.
-- **Beat grid:** see `docs/superpowers/specs/2026-12-25-beat-quantize-design.md`.
+- **Beat grid:** the tempo and the beat positions of the song.
   - A background task detects one fixed tempo and the beat phase when a song opens. The waveform shows beat and bar
     ticks. A project with a stored grid uses the stored grid.
     - The detection searches 60 to 200 BPM and favors 100 to 180 BPM. A tempo below 100 BPM doubles if onsets also
