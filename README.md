@@ -1,7 +1,10 @@
 # LRC Editor
 
+<img width="1086" height="643" alt="image" src="https://github.com/user-attachments/assets/2885fa2f-c78c-4f0c-ac9b-2d1b6feaf5ea" />
+
 LRC Editor is a Windows tool that adds timestamps to song lyrics. It exports time-synchronized lyrics `.lrc` files and
 unsynced lyrics as `.txt` files, in a format Plex Media Server supports.
+
 
 ## AI disclosure
 
