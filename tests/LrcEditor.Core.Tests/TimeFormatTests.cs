@@ -12,6 +12,19 @@ public class TimeFormatTests
     public void Format_ProducesCentiseconds(long ms, string expected) => Assert.Equal(expected, TimeFormat.Format(ms));
 
     [Theory]
+    [InlineData(80689, "01:20.689")]
+    [InlineData(80690, "01:20.690")]
+    [InlineData(0, "00:00.000")]
+    [InlineData(-5, "00:00.000")]
+    [InlineData(6_000_001, "100:00.001")]
+    public void FormatExact_KeepsMillisecondsAndParsesBack(long ms, string expected)
+    {
+        Assert.Equal(expected, TimeFormat.FormatExact(ms));
+        Assert.True(TimeFormat.TryParse(expected, out var parsed));
+        Assert.Equal(Math.Max(0, ms), parsed);
+    }
+
+    [Theory]
     [InlineData("00:12.40", 12400)]
     [InlineData("1:02", 62000)]
     [InlineData("00:12.4", 12400)]

@@ -104,5 +104,9 @@ public sealed class BeatGridTests
         Assert.Equal(15, G.Subdivisions(5000, 0.0625).Count(ms => ms is > 250 and < 750));
 
     [Fact]
+    public void Subdivisions_OneHundredTwentyEighths_SplitABeatInto32() =>
+        Assert.Equal(31, G.Subdivisions(5000, 0.03125).Count(ms => ms is > 250 and < 750));
+
+    [Fact]
     public void Subdivisions_WholeBeat_IsEmpty() => Assert.Empty(G.Subdivisions(5000, 1));
 }

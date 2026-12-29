@@ -4,8 +4,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-LRC Editor is a C# WinForms tool for Windows. It adds timestamps to song lyrics and exports `.lrc` files for Plexamp.
+Hyperion LRC Editor is a C# WinForms tool for Windows. It adds timestamps to song lyrics and exports `.lrc` files for
+Plexamp. The code and the data folder have the name `LrcEditor`.
 The target is `net11.0-windows` (.NET 11 SDK, preview). The repository has no linter or `.editorconfig`.
+`LrcEditor.slnx.DotSettings` holds the ReSharper naming rule for local constants.
 
 ## Commands
 
@@ -39,6 +41,8 @@ Put new logic in Core as a pure type, and keep the UI code thin. `WaveformView`,
 ### Document and UI
 
 - `LyricDocument` is the only owner of the lines and the tags. It keeps the lines sorted by time.
+- `TempoMap` is the beat grid of a song: an immutable list of tempo sections. `BeatGrid` is the grid of one tempo.
+  Both implement `IBeatGrid`.
 - `LyricLine` is an immutable record. An edit replaces the record. Background jobs find changes by reference equality
   on a snapshot of the lines (`MainForm.ApplyTimings`, `LyricDocument.ApplyAlignment`).
 - `MainForm` holds the application state and connects all parts. `LyricDocument.Changed` marks the project dirty and
@@ -54,7 +58,7 @@ metronome, `WaveOut`.
 
 - The stream is first the decoder. It changes to an exact in-memory PCM copy when the waveform read ends, because
   decoder seeks in compressed files are not exact.
-- The vocal preview replaces the stream.
+- A preview (vocals or karaoke, `PreviewJob`) replaces the stream.
 - A speed or stream change builds a new output and keeps the position and the play state.
 
 ### Speech pipeline
@@ -71,14 +75,20 @@ metronome, `WaveOut`.
 ### Files
 
 `ProjectFile` reads and writes `.lyricproj`. Version 1 is gzip JSON and refers to the song by path. Version 2 is a
-gzip tar archive with `project.json` as the first entry, then the song file and the vocals as WAV. `LrcFormat`
+gzip tar archive with `project.json` as the first entry, then the song (PCM WAV if FFmpeg is present) and the
+vocals and the karaoke audio as WAV. `LrcFormat`
 handles `.lrc` import and export.
+
+## Background jobs
+
+Start synchronous background work with `BackgroundWork.Run`, not `Task.Run`. A canceled job then ends without an
+exception that a debugger reports as unhandled.
 
 ## Design documents
 
 `docs/design.md` defines the behavior, the goals and the anti-goals. Read the related section before a behavior
-change, and update it with the change. The tool must not change the song file. Import must not silently drop or move
-lines.
+change, and update it with the change. The tool must not change the song file, except for its lyrics tags through the
+two File commands (`LyricTagWriter`). Import must not silently drop or move lines.
 
 `docs/superpowers/specs` and `docs/superpowers/plans` hold the feature designs. Git ignores both folders.
 

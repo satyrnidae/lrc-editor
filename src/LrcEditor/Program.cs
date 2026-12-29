@@ -11,6 +11,7 @@ internal static class Program
         Application.SetHighDpiMode(HighDpiMode.SystemAware);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+        AltKeyRelease.Watch();
         Application.Run(new MainForm(args.FirstOrDefault()));
     }
 }

@@ -1,9 +1,9 @@
-# LRC Editor
+# Hyperion LRC Editor
 
 <img width="1086" height="643" alt="image" src="https://github.com/user-attachments/assets/2885fa2f-c78c-4f0c-ac9b-2d1b6feaf5ea" />
 
-LRC Editor is a Windows tool that adds timestamps to song lyrics. It exports time-synchronized lyrics `.lrc` files and
-unsynced lyrics as `.txt` files, in a format Plex Media Server supports.
+Hyperion LRC Editor is a Windows tool that adds timestamps to song lyrics. It exports time-synchronized lyrics `.lrc`
+files and unsynced lyrics as `.txt` files, in a format Plex Media Server supports.
 
 
 ## AI disclosure
@@ -29,10 +29,28 @@ the changes, but examine the code before you use it in your own work.
 6. Save the project with File > Save (Ctrl+S). A project is a `.lyricproj` file.
 7. Export the lyrics:
    - To export synced lyrics, use File > Export .lrc (Ctrl+E).
-   - To export the lyrics without times, use File > Export as unsynced lyrics (Ctrl+Shift+E). The result is a `.txt`
+   - To export synced lyrics with the times of the words, use File > Export enhanced .lrc (Ctrl+Shift+E).
+     The result is an `.elrc` file with milliseconds. The save dialog also offers `.lrc`, with centiseconds.
+   - To export the lyrics without times, use File > Export unsynced lyrics (Ctrl+Alt+E). The result is a `.txt`
      file.
 
-The tool never changes the song file or its tags. `docs/design.md` describes all of the functions.
+To hear only the vocals, use View > Toggle vocals (Alt+V). To hear the song without them, use View > Toggle karaoke
+(Alt+K). File > Export vocals and File > Export karaoke save them as WAV files.
+
+To look up lyrics online, use Tools > Find lyrics online. Lyrics come from LRCLIB, which needs no key, or from
+Musixmatch, which needs an API key. Set the key and the default source in Tools > Options.
+
+Install FFmpeg for the best results. The app then decodes all songs with it, and it opens formats that Windows cannot
+decode, such as `.opus`, `.ape` and `.wv`. Put
+`ffmpeg.exe` and `ffprobe.exe` on the PATH, or set their folder in Tools > Options.
+
+To change the keys, use Tools > Options > Keybinds. Double-click an action, hold the new keys, then release them.
+
+To put the lyrics into the song file itself, use File > Save synced lyrics to song tags or File > Save unsynced lyrics
+to song tags. These commands work for `.mp3`, `.wav`, `.aiff`, `.flac`, `.ogg` and `.opus`. Plexamp reads `.lrc` files,
+so keep the export for Plexamp.
+
+The tool changes the song file only through these two commands. `docs/design.md` describes all of the functions.
 
 ## Build the application
 

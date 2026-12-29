@@ -71,6 +71,42 @@ public sealed class PcmMemoryStream : WaveStream
         return new PcmMemoryStream(chunks, samples.Length, new WaveFormat(rate, 16, 1));
     }
 
+    /// <summary>A stream over 16-bit little-endian PCM bytes. A part of a frame at the end is dropped.</summary>
+    public static PcmMemoryStream FromPcm16(ReadOnlySpan<byte> pcm, int rate, int channels)
+    {
+        var values = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, short>(pcm);
+        values = values[..^(values.Length % channels)];
+        var chunks = new List<short[]>();
+        for (var from = 0; from < values.Length; from += PcmRecorder.CHUNK_SAMPLES)
+        {
+            var chunk = new short[PcmRecorder.CHUNK_SAMPLES];
+            values.Slice(from, Math.Min(PcmRecorder.CHUNK_SAMPLES, values.Length - from)).CopyTo(chunk);
+            chunks.Add(chunk);
+        }
+        return new PcmMemoryStream(chunks, values.Length, new WaveFormat(rate, 16, channels));
+    }
+
+    /// <summary>Another stream over the same audio, with its own position.</summary>
+    public PcmMemoryStream Share() => new(_chunks, Length / 2, WaveFormat);
+
+    /// <summary>
+    /// The same audio, moved by a number of ms. A move to an earlier time cuts the start, and a move to a later time adds
+    /// silence there.
+    /// </summary>
+    public PcmMemoryStream Shift(long ms)
+    {
+        if (ms == 0) return Share();
+        var frame = WaveFormat.BlockAlign;
+        var offset = ms * WaveFormat.SampleRate / 1000 * frame;
+        var cut = Math.Clamp(-offset, 0, Length);
+        var silence = Math.Max(0, offset);
+        var pcm = new byte[silence + Length - cut];
+        var source = Share();
+        source.Position = cut;
+        source.ReadExactly(pcm, (int)silence, pcm.Length - (int)silence);
+        return FromPcm16(pcm, WaveFormat.SampleRate, WaveFormat.Channels);
+    }
+
     public override WaveFormat WaveFormat { get; }
 
     public override long Length => field * 2;

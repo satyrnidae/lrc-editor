@@ -1,5 +1,5 @@
-// A horizontal drag handle between two rows of a TableLayoutPanel. Dragging it changes the height of the row under
-// it, between a minimum height and the space that the percent row above can give up. It draws a knurl of dots.
+// A horizontal drag handle on the table side of the waveform. Dragging it changes the height of the waveform row,
+// between a minimum height and the space that the table can give up. It draws a knurl of dots.
 using System.ComponentModel;
 
 namespace LrcEditor;
@@ -10,20 +10,20 @@ public sealed class RowGrip : Control
     private const int GAP = 3;
     private const int DOTS = 9;
 
-    private readonly TableLayoutPanel _layout;
-    private readonly int _row;
+    private readonly RowStyle _row;
+    private readonly Func<int> _tableHeight;
     private int _startScreenY;
     private float _startHeight;
     private bool _dragging;
 
     /// <summary>
-    /// row is the Absolute row under the grip. Its height stays at or above MinRowHeight, and the row above keeps at
-    /// least MinAboveHeight.
+    /// Row is the Absolute row of the waveform. Its height stays at or above MinRowHeight, and the table row keeps at
+    /// least MinTableHeight. TableHeight gives the height of the table row now.
     /// </summary>
-    public RowGrip(TableLayoutPanel layout, int row)
+    public RowGrip(RowStyle row, Func<int> tableHeight)
     {
-        _layout = layout;
         _row = row;
+        _tableHeight = tableHeight;
         Cursor = Cursors.HSplit;
         Height = 8;
         Margin = Padding.Empty;
@@ -37,7 +37,30 @@ public sealed class RowGrip : Control
     public int MinRowHeight { get; set; }
 
     [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    public int MinAboveHeight { get; set; }
+    public int MinTableHeight { get; set; }
+
+    /// <summary>True if the waveform is above the grip. A drag down then makes it taller.</summary>
+    [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool IsBelowWaveform { get; set; }
+
+    /// <summary>Raised when a drag ends that changed the height. The value is the new height.</summary>
+    public event Action<int>? HeightDragged;
+
+    /// <summary>Sets the height of the waveform row, within the same limits as a drag.</summary>
+    public void SetHeight(float wanted)
+    {
+        var current = _row.Height;
+        var max = current + Math.Max(0, _tableHeight() - MinTableHeight);
+        var height = Math.Clamp(wanted, MinRowHeight, Math.Max(MinRowHeight, max));
+        if (Math.Abs(height - current) >= 0.5f) _row.Height = height;
+    }
+
+    /// <summary>Gives the waveform row its starting height, which is also its lowest height.</summary>
+    public void ResetHeight()
+    {
+        _dragging = false;
+        _row.Height = MinRowHeight;
+    }
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
@@ -45,7 +68,7 @@ public sealed class RowGrip : Control
         if (e.Button != MouseButtons.Left) return;
         _dragging = true;
         _startScreenY = PointToScreen(e.Location).Y;
-        _startHeight = _layout.RowStyles[_row].Height;
+        _startHeight = _row.Height;
         Capture = true;
     }
 
@@ -53,22 +76,31 @@ public sealed class RowGrip : Control
     {
         base.OnMouseMove(e);
         if (!_dragging) return;
-        // Dragging up makes the row under the grip taller and the row above shorter.
-        var wanted = _startHeight + (_startScreenY - PointToScreen(e.Location).Y);
-        var heights = _layout.GetRowHeights();
-        var above = heights[0];
-        var current = _layout.RowStyles[_row].Height;
-        var max = current + Math.Max(0, above - MinAboveHeight);
-        var height = Math.Clamp(wanted, MinRowHeight, Math.Max(MinRowHeight, max));
-        if (Math.Abs(height - current) < 0.5f) return;
-        _layout.RowStyles[_row].Height = height;
+        // A drag toward the table makes the waveform taller and the table shorter.
+        var up = _startScreenY - PointToScreen(e.Location).Y;
+        SetHeight(_startHeight + (IsBelowWaveform ? -up : up));
     }
 
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
-        _dragging = false;
         Capture = false;
+        EndDrag();
+    }
+
+    /// <summary>A switch to another window also ends the drag.</summary>
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+        if (!Capture) EndDrag();
+    }
+
+    private void EndDrag()
+    {
+        if (!_dragging) return;
+        _dragging = false;
+        var height = _row.Height;
+        if (Math.Abs(height - _startHeight) >= 0.5f) HeightDragged?.Invoke((int)Math.Round(height));
     }
 
     protected override void OnPaint(PaintEventArgs e)

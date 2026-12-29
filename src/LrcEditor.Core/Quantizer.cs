@@ -3,14 +3,14 @@ namespace LrcEditor.Core;
 
 public static class Quantizer
 {
-    public static long Snap(long ms, BeatGrid grid, double division, long durationMs) =>
+    public static long Snap(long ms, IBeatGrid grid, double division, long durationMs) =>
         Math.Clamp(grid.Nearest(ms, division), 0, Math.Max(0, durationMs));
 
     /// <summary>
     /// Previous or next grid point from <paramref name="position"/>. Null if that point is before 0 or after the
     /// song end, so a step at the edge of the song does not move the playhead.
     /// </summary>
-    public static long? StepTarget(long position, BeatGrid grid, double division, bool forward, long durationMs)
+    public static long? StepTarget(long position, IBeatGrid grid, double division, bool forward, long durationMs)
     {
         var target = forward ? grid.Next(position, division) : grid.Previous(position, division);
         return target < 0 || target > durationMs ? null : target;
@@ -20,7 +20,7 @@ public static class Quantizer
     /// Snaps the given rows. Rows are processed in ascending original order, so lines that land on the same
     /// time keep their old order. Returns the new indices of the given lines, ascending.
     /// </summary>
-    public static IReadOnlyList<int> Apply(LyricDocument doc, IEnumerable<int> rows, BeatGrid grid, double division,
+    public static IReadOnlyList<int> Apply(LyricDocument doc, IEnumerable<int> rows, IBeatGrid grid, double division,
         long durationMs)
     {
         // Lines are tracked by reference, because equal records can repeat and indices shift on each move.

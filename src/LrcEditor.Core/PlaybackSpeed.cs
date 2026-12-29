@@ -14,6 +14,14 @@ public static class PlaybackSpeed
     /// <summary>True if two speeds differ by less than a rounding error.</summary>
     public static bool Same(double a, double b) => Math.Abs(a - b) < 1e-9;
 
+    /// <summary>The slider position of a speed. A speed that is not a step gives normal speed.</summary>
+    public static int IndexOf(double speed)
+    {
+        for (var i = 0; i < Steps.Count; i++)
+            if (Same(Steps[i], speed)) return i;
+        return NORMAL_INDEX;
+    }
+
     /// <summary>The text next to the slider, for example "0.5x".</summary>
     public static string Label(double speed) => speed.ToString("0.##", CultureInfo.InvariantCulture) + "x";
 

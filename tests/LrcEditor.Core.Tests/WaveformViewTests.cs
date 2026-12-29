@@ -112,6 +112,34 @@ public sealed class WaveformViewTests
     public void IsZoomed() =>
         Assert.True(new WaveformView(0, 20000).IsZoomed(DURATION) && !WaveformView.Fit(DURATION).IsZoomed(DURATION));
 
+    [Theory]
+    [InlineData(12500, 25, 10000)]
+    [InlineData(12500, 75, 5000)]
+    [InlineData(12500, -50, 17500)]
+    [InlineData(1000, 90, 0)]
+    public void PanTo_PutsTheTimeAtTheColumn(long ms, int x, long start)
+    {
+        Assert.Equal(new WaveformView(start, 10000), new WaveformView(10000, 10000).PanTo(ms, x, 100, DURATION));
+    }
+
+    [Theory]
+    [InlineData(50, 10000)]
+    [InlineData(99, 10250)]
+    [InlineData(0, 9750)]
+    [InlineData(174, 11000)]
+    [InlineData(-75, 9000)]
+    [InlineData(5000, 12000)]
+    public void PanAtEdge_IsFasterFartherAway(int x, long start) =>
+        Assert.Equal(new WaveformView(start, 10000), new WaveformView(10000, 10000).PanAtEdge(x, 100, 100, DURATION));
+
+    [Fact]
+    public void PanAtEdge_StopsAtTheSongEnds()
+    {
+        Assert.Equal(0, new WaveformView(10, 10000).PanAtEdge(-500, 100, 100, DURATION).StartMs);
+        Assert.Equal(DURATION - 10000,
+            new WaveformView(DURATION - 10010, 10000).PanAtEdge(900, 100, 100, DURATION).StartMs);
+    }
+
     [Fact]
     public void TickColumns_ViewSkipsTicksOutside()
     {

@@ -1,4 +1,5 @@
-// Estimates one fixed tempo and the beat phase of a song from a spectral-flux onset envelope.
+// Estimates the tempo and the beat phase of a song from a spectral-flux onset envelope. A song with tempo changes gets
+// one section per tempo from TempoSectionFinder.
 using NAudio.Dsp;
 using NAudio.Wave;
 
@@ -8,8 +9,8 @@ public static class BeatDetector
 {
     private const int FFT_ORDER = 10;
     private const int FRAME_SIZE = 1 << FFT_ORDER;
-    private const double MIN_BPM = 60;
-    private const double MAX_BPM = 200;
+    internal const double MIN_BPM = 60;
+    internal const double MAX_BPM = 200;
     // Tempos from 100 to 180 BPM get full weight. Outside, the weight falls as a Gaussian of the distance in octaves
     // from the range.
     private const double PREFERRED_LOW_BPM = 100;
@@ -19,10 +20,17 @@ public static class BeatDetector
     // A tempo below the preferred range doubles if the onsets at half the beat length correlate at least this much,
     // relative to the onsets one beat apart. Hits between the beats then make the faster pulse the beat.
     private const double HALF_BEAT_RATIO = 0.5;
+
+    // A tempo halves if the onsets one beat apart correlate less than this, relative to the onsets two beats apart.
+    // Real songs stayed above 0.5, and a drum loop with a loud backbeat above 0.33.
+    private const double FAINT_BEAT_RATIO = 0.32;
     private const double MIN_SECONDS = 5;
     private const double SILENCE_FLUX = 1e-4;
     private const double MIN_RMS = 1e-3;
     private const int PHASE_STEPS = 100;
+    private static readonly (int Beats, double Weight)[] BEAT_WEIGHTS = [(1, 2), (2, 1), (4, 2)];
+    private const double LAG_STEP = 0.25;
+    private const double FINE_BPM_GAIN = 1.1;
 
     /// <summary>
     /// Sources above this rate are averaged down by an integer factor, so the hop stays below a frame.
@@ -30,10 +38,11 @@ public static class BeatDetector
     private const int MAX_ANALYSIS_RATE = 48000;
 
     /// <summary>
+    /// Returns one section, or more if the tempo changes. Beat 1 of a section is its first beat.
     /// Returns null for less than 5 s of audio, for audio below -60 dBFS RMS, or for a near-silent onset envelope.
     /// Samples that are not finite count as 0.
     /// </summary>
-    public static BeatGrid? Detect(ISampleProvider source, long totalFrames, CancellationToken ct)
+    public static TempoMap? Detect(ISampleProvider source, long totalFrames, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var rate = source.WaveFormat.SampleRate;
@@ -56,12 +65,21 @@ public static class BeatDetector
         // Frame t covers samples [t * hop, t * hop + FrameSize). An onset shows up about half a frame before
         // the frame center, so frame time plus half a frame approximates the onset time.
         var frameToMsOffset = FRAME_SIZE / 2.0 / analysisRate * 1000;
-        var (bpm, offsetFrames) = RefineTempoAndPhase(env, framesPerSecond, coarse, ct);
+        if (TempoSectionFinder.Find(env, framesPerSecond, ct) is { } found)
+            return new TempoMap(found.Select(s => ToSection(s.Bpm, s.Beat / framesPerSecond * 1000 + frameToMsOffset)));
+
+        var (bpm, offsetFrames, score) = RefineTempoAndPhase(env, framesPerSecond, coarse, 0.02, 0.1, ct);
+        // Most songs have a round BPM. A finer BPM counts only if it fits clearly better, as in a pitched DJ track.
+        var fine = RefineTempoAndPhase(env, framesPerSecond, bpm, 0.1 / bpm, 0.01, ct);
+        if (fine.Score > score * FINE_BPM_GAIN) (bpm, offsetFrames) = (fine.Bpm, fine.OffsetFrames);
         var beatMs = 60000 / bpm;
         var offsetMs = offsetFrames / framesPerSecond * 1000 + frameToMsOffset;
         offsetMs = (offsetMs % beatMs + beatMs) % beatMs;
-        return new BeatGrid(bpm, offsetMs);
+        return new TempoMap(bpm, offsetMs);
     }
+
+    /// <summary>A section that starts on its first beat. The map moves the start of the first section to 0.</summary>
+    private static TempoSection ToSection(double bpm, double beatMs) => new(BeatGrid.Round(beatMs), bpm, beatMs);
 
     /// <summary>
     /// Reads the source once and computes the spectral flux of the mono mix frame by frame. Only one frame of
@@ -150,44 +168,71 @@ public static class BeatDetector
     }
 
     /// <summary>
-    /// Autocorrelation over the 60-200 BPM lags, weighted to favor 100-180 BPM. A tempo below 100 BPM doubles if the
+    /// Autocorrelation at 1, 2 and 4 beats for the tempos from 60 to 200 BPM, weighted to favor 100-180 BPM. The longer
+    /// lags reject a tempo of two thirds, which fits a backbeat only at 1 beat. A tempo below 100 BPM doubles if the
     /// onsets also fall on the half beats, as long as the double stays at or below 180 BPM.
     /// </summary>
-    private static double? CoarseTempo(double[] env, double framesPerSecond, CancellationToken ct)
+    internal static double? CoarseTempo(double[] env, double framesPerSecond, CancellationToken ct)
     {
         var minLag = (int)Math.Floor(framesPerSecond * 60 / MAX_BPM);
         var maxLag = (int)Math.Ceiling(framesPerSecond * 60 / MIN_BPM);
         if (maxLag + 2 >= env.Length) return null;
-        var raw = new double[maxLag + 2];
-        var scores = new double[maxLag + 2];
-        for (var lag = Math.Max(1, minLag - 1); lag <= maxLag + 1; lag++)
+        var raw = new double[Math.Min(maxLag * 4 + 4, env.Length * 3 / 4)];
+        for (var lag = Math.Max(1, minLag / 2 - 1); lag < raw.Length; lag++)
         {
             ct.ThrowIfCancellationRequested();
             double sum = 0;
             for (var t = 0; t + lag < env.Length; t++) sum += env[t] * env[t + lag];
             raw[lag] = sum / (env.Length - lag);
-            scores[lag] = raw[lag] * TempoWeight(framesPerSecond * 60 / lag);
         }
-        var best = -1;
-        for (var lag = minLag; lag <= maxLag; lag++)
-            if (best < 0 || scores[lag] > scores[best]) best = lag;
-        if (best < 0 || scores[best] <= 0) return null;
-
-        // Parabolic interpolation around the best integer lag.
-        double a = scores[best - 1], b = scores[best], c = scores[best + 1];
-        var denom = a - 2 * b + c;
-        var shift = denom == 0 ? 0 : Math.Clamp(0.5 * (a - c) / denom, -0.5, 0.5);
-        var coarse = framesPerSecond * 60 / (best + shift);
+        // Without the mean, only the rhythm counts and not the level that all lags share.
+        var mean = env.Average();
+        double[] centered = [.. raw.Select(v => Math.Max(0, v - mean * mean))];
+        double bestLag = 0, bestScore = 0;
+        for (double lag = minLag; lag <= maxLag; lag += LAG_STEP)
+        {
+            var score = BeatScore(centered, lag) * TempoWeight(framesPerSecond * 60 / lag);
+            if (score <= bestScore) continue;
+            bestScore = score;
+            bestLag = lag;
+        }
+        if (bestScore <= 0) return null;
+        var coarse = framesPerSecond * 60 / bestLag;
+        // A slow pulse without hits between its beats also scores at 2 and 4 beats of the double tempo. Weak onsets one
+        // beat apart show that the slow pulse is the beat.
+        if (coarse / 2 >= MIN_BPM && Peak(raw, bestLag) < FAINT_BEAT_RATIO * Peak(raw, bestLag * 2)) return coarse / 2;
         if (coarse >= PREFERRED_LOW_BPM || coarse * 2 > PREFERRED_HIGH_BPM) return coarse;
 
-        // The half lag can fall between two integer lags, so the best of the three nearest counts.
-        var half = (int)Math.Round((best + shift) / 2);
-        var halfScore = Math.Max(raw[half - 1], Math.Max(raw[half], raw[half + 1]));
-        return halfScore >= HALF_BEAT_RATIO * raw[best] ? coarse * 2 : coarse;
+        return Peak(raw, bestLag / 2) >= HALF_BEAT_RATIO * Peak(raw, bestLag) ? coarse * 2 : coarse;
+    }
+
+    /// <summary>The best of the three values nearest to a lag. A beat can fall between two integer lags.</summary>
+    private static double Peak(double[] correlation, double lag)
+    {
+        var i = Math.Clamp((int)Math.Round(lag), 1, correlation.Length - 2);
+        return Math.Max(correlation[i - 1], Math.Max(correlation[i], correlation[i + 1]));
+    }
+
+    /// <summary>
+    /// The weighted mean correlation at 1, 2 and 4 beats of the given length. Lags past the end do not count. The
+    /// weights gave the known tempo, or its half or double, on 23 songs with a BPM in a project.
+    /// </summary>
+    internal static double BeatScore(double[] correlation, double lag)
+    {
+        double sum = 0, total = 0;
+        foreach (var (beats, weight) in BEAT_WEIGHTS)
+        {
+            var at = lag * beats;
+            var i = (int)at;
+            if (i + 1 >= correlation.Length) break;
+            sum += weight * (correlation[i] * (1 - (at - i)) + correlation[i + 1] * (at - i));
+            total += weight;
+        }
+        return total == 0 ? 0 : sum / total;
     }
 
     /// <summary>1 from 100 to 180 BPM, else a Gaussian of the distance in octaves from the nearer end.</summary>
-    private static double TempoWeight(double bpm)
+    internal static double TempoWeight(double bpm)
     {
         var octaves = bpm < PREFERRED_LOW_BPM ? Math.Log2(PREFERRED_LOW_BPM / bpm)
             : bpm > PREFERRED_HIGH_BPM ? Math.Log2(bpm / PREFERRED_HIGH_BPM)
@@ -197,21 +242,22 @@ public static class BeatDetector
     }
 
     /// <summary>
-    /// Searches BPM within 2 % of the coarse value on exact 0.1 steps and the phase in 100 steps per beat. The score
-    /// is the mean envelope value, linearly interpolated, at the beat positions. The phase is fitted to the BPM that
-    /// is returned, so no later rounding moves the grid.
+    /// Searches BPM within a relative range of the coarse value on exact multiples of the BPM step, 0.1 or 0.01, and
+    /// the phase in 100 steps per beat. The score is the mean envelope value, linearly interpolated, at the beat
+    /// positions. The phase is fitted to the BPM that is returned, so no later rounding moves the grid.
     /// </summary>
-    private static (double Bpm, double OffsetFrames) RefineTempoAndPhase(double[] env, double framesPerSecond,
-        double coarseBpm, CancellationToken ct)
+    internal static (double Bpm, double OffsetFrames, double Score) RefineTempoAndPhase(double[] env,
+        double framesPerSecond, double coarseBpm, double range, double bpmStep, CancellationToken ct)
     {
         var bestScore = double.NegativeInfinity;
         var bestBpm = coarseBpm;
         double bestOffset = 0;
-        var low = (int)Math.Ceiling(Math.Max(MIN_BPM, coarseBpm * 0.98) * 10);
-        var high = (int)Math.Floor(Math.Min(MAX_BPM, coarseBpm * 1.02) * 10);
-        for (var tenths = low; tenths <= high; tenths++)
+        var perBpm = (int)Math.Round(1 / bpmStep);
+        var low = (int)Math.Ceiling(Math.Max(MIN_BPM, coarseBpm * (1 - range)) * perBpm);
+        var high = (int)Math.Floor(Math.Min(MAX_BPM, coarseBpm * (1 + range)) * perBpm);
+        for (var steps = low; steps <= high; steps++)
         {
-            var bpm = tenths / 10.0;
+            var bpm = steps / (double)perBpm;
             ct.ThrowIfCancellationRequested();
             var beatFrames = framesPerSecond * 60 / bpm;
             for (var p = 0; p < PHASE_STEPS; p++)
@@ -235,6 +281,6 @@ public static class BeatDetector
                 }
             }
         }
-        return (bestBpm, bestOffset);
+        return (bestBpm, bestOffset, bestScore);
     }
 }

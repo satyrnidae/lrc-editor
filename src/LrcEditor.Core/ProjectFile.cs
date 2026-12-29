@@ -1,6 +1,6 @@
 // Saves and loads .lyricproj. Lyrics are embedded; the song is referenced by path. Version 1 is gzip-compressed JSON
-// with no audio. Version 2 is a gzip-compressed tar archive: project.json first, then the song file and the
-// extracted vocals as their own entries.
+// with no audio. Version 2 is a gzip-compressed tar archive: project.json first, then the song file, the
+// extracted vocals and the karaoke version as their own entries.
 using System.Buffers.Binary;
 using System.Formats.Tar;
 using System.IO.Compression;
@@ -9,9 +9,16 @@ using System.Text.Json;
 namespace LrcEditor.Core;
 
 public sealed record LoadedProject(string? SongPath, LyricDocument Document, string StoredSongPath,
-    GridSettings? Grid = null, ProjectMedia? Media = null);
+    GridSettings? Grid = null, ProjectMedia? Media = null)
+{
+    /// <summary>The playback speed, always one of PlaybackSpeed.Steps.</summary>
+    public double Speed { get; init; } = 1;
 
-/// <summary>A copy of the song file in a project: its file name and its bytes, unchanged.</summary>
+    /// <summary>The decoder that the times fit. Null for a file from before the app stored it.</summary>
+    public SongDecoder? Decoder { get; init; }
+}
+
+/// <summary>A copy of the song in a project: its file name and its bytes. SongEmbedder makes it.</summary>
 public sealed record EmbeddedSong
 {
     public EmbeddedSong(string fileName, byte[] data)
@@ -29,25 +36,44 @@ public sealed record EmbeddedSong
 /// <summary>Extracted vocals in a project: mono samples at Rate. The file stores them as 16-bit PCM.</summary>
 public sealed record EmbeddedVocals(int Rate, float[] Samples);
 
-/// <summary>Audio stored in a version 2 project. Either part can be missing.</summary>
-public sealed record ProjectMedia(EmbeddedSong? Song = null, EmbeddedVocals? Vocals = null)
+/// <summary>
+/// Audio stored in a version 2 project. Each part can be missing. Karaoke is the song without its vocals, in stereo.
+/// </summary>
+public sealed record ProjectMedia(EmbeddedSong? Song = null, EmbeddedVocals? Vocals = null,
+    PcmMemoryStream? Karaoke = null)
 {
-    public bool IsEmpty => Song is null && Vocals is null;
+    public bool IsEmpty => Song is null && Vocals is null && Karaoke is null;
 }
 
 /// <summary>
-/// Beat grid state stored in a project. Division is in beats: 1, 0.5, 0.25, 0.125 or 0.0625, or AUTO_DIVISION for
+/// Beat grid state stored in a project. Division is in beats, a value of DIVISIONS, or AUTO_DIVISION for
 /// a size that follows the waveform zoom. A missing time signature is 4/4. Toggle snapping is an app preference
 /// (AppPreferences), not part of a project; Load ignores the "snap" key of older files.
 /// </summary>
 public sealed record GridSettings(double Bpm, double OffsetMs, double Division, TimeSignature? Signature = null)
 {
+    /// <summary>
+    /// The second and later tempo sections. Bpm and OffsetMs hold the first one. Null for a song with one tempo.
+    /// </summary>
+    public IReadOnlyList<TempoSection>? LaterSections { get; init; }
+
+    /// <summary>The settings for a tempo map.</summary>
+    public static GridSettings From(TempoMap map, double division, TimeSignature signature) =>
+        new(map.Sections[0].Bpm, map.Sections[0].OffsetMs, division, signature)
+        {
+            LaterSections = map.Sections.Count > 1 ? [.. map.Sections.Skip(1)] : null,
+        };
+
+    /// <summary>The tempo map of valid settings.</summary>
+    public TempoMap ToMap() =>
+        new([new TempoSection(0, Bpm, OffsetMs), .. LaterSections ?? []], Signature.Beats);
+
     public TimeSignature Signature { get; init; } = Signature ?? TimeSignature.DEFAULT;
 
     public const double MIN_BPM = 30;
     public const double MAX_BPM = 300;
 
-    public static readonly double[] DIVISIONS = [1, 0.5, 0.25, 0.125, 0.0625];
+    public static readonly double[] DIVISIONS = [1, 0.5, 0.25, 0.125, 0.0625, 0.03125];
 
     /// <summary>The stored division of the Auto entry. AdaptiveGrid picks the size from the zoom.</summary>
     public const double AUTO_DIVISION = 0;
@@ -56,8 +82,23 @@ public sealed record GridSettings(double Bpm, double OffsetMs, double Division, 
     public static bool IsAuto(double division) => division is AUTO_DIVISION;
 
     /// <summary>The BPM range matches the BPM field in the main window.</summary>
-    public bool IsValid => Bpm is >= MIN_BPM and <= MAX_BPM && double.IsFinite(OffsetMs)
-        && (DIVISIONS.Contains(Division) || IsAuto(Division));
+    public bool IsValid => IsValidTempo(Bpm, OffsetMs) && (DIVISIONS.Contains(Division) || IsAuto(Division))
+        && AreValid(LaterSections ?? []);
+
+    private static bool IsValidTempo(double bpm, double offsetMs) =>
+        bpm is >= MIN_BPM and <= MAX_BPM && double.IsFinite(offsetMs);
+
+    /// <summary>True if each tempo is valid and the starts ascend from above 0.</summary>
+    private static bool AreValid(IReadOnlyList<TempoSection> later)
+    {
+        long previous = 0;
+        foreach (var section in later)
+        {
+            if (section.StartMs <= previous || !IsValidTempo(section.Bpm, section.OffsetMs)) return false;
+            previous = section.StartMs;
+        }
+        return true;
+    }
 }
 
 public static class ProjectFile
@@ -70,14 +111,17 @@ public static class ProjectFile
     };
 
     private const string JSON_ENTRY = "project.json";
-    private const string SONG_FOLDER = "song/";
     private const string VOCALS_ENTRY = "vocals.wav";
+    private const string KARAOKE_ENTRY = "karaoke.wav";
+    private const string FFMPEG_DECODER = "ffmpeg";
+    private const string WINDOWS_DECODER = "windows";
 
     /// <summary>
-    /// Writes version 1, or version 2 if media holds a song or vocals. The song stays referenced by path either way.
+    /// Writes version 1, or version 2 if media holds audio. The song stays referenced by path either way. The content
+    /// goes to a temporary file first, so a failure leaves an existing project as it was.
     /// </summary>
     public static void Save(string projectPath, string songPath, LyricDocument doc, GridSettings? grid = null,
-        ProjectMedia? media = null)
+        ProjectMedia? media = null, double speed = 1, SongDecoder? decoder = null)
     {
         var embed = media is { IsEmpty: false } ? media : null;
         var projectDir = Path.GetDirectoryName(Path.GetFullPath(projectPath))!;
@@ -87,7 +131,18 @@ public static class ProjectFile
             Version = embed is null ? 1 : 2,
             Song = new SongDto { RelativePath = Path.GetRelativePath(projectDir, absolute), AbsolutePath = absolute },
             Tags = new Dictionary<string, string>(doc.Tags),
-            Lines = [.. doc.Lines.Select(l => new LineDto { TimeMs = l.TimeMs, Text = l.Text })],
+            Lines = [.. doc.Lines.Select(l => new LineDto
+            {
+                TimeMs = l.TimeMs, Text = l.Text, WordOffsets = l.Words is { } words ? [.. words.Offsets] : null,
+                WordsEnd = l.Words?.End,
+            })],
+            Speed = PlaybackSpeed.Same(speed, 1) ? null : speed,
+            Decoder = decoder switch
+            {
+                SongDecoder.Ffmpeg => FFMPEG_DECODER,
+                SongDecoder.Windows => WINDOWS_DECODER,
+                _ => null,
+            },
             BeatGrid = grid is null ? null
                 : new GridDto
                 {
@@ -95,13 +150,36 @@ public static class ProjectFile
                     // Always written, 4/4 too. A file from before time signatures has neither, and opens as 4/4.
                     BeatsPerBar = grid.Signature.Beats,
                     BeatUnit = grid.Signature.Unit,
+                    Sections = grid.LaterSections is { Count: > 0 } later
+                        ? [.. later.Select(section => new SectionDto
+                        {
+                            StartMs = section.StartMs, Bpm = section.Bpm, OffsetMs = section.OffsetMs,
+                            RestartsBar = section.RestartsBar ? true : null,
+                        })]
+                        : null,
                 },
             EmbeddedSong = embed?.Song is { } s
-                ? new EmbeddedSongDto { FileName = s.FileName, Entry = SONG_FOLDER + s.FileName }
+                ? new EmbeddedSongDto { FileName = s.FileName, Entry = SongEntry(s.FileName) }
                 : null,
-            EmbeddedVocals = embed?.Vocals is not null ? new EmbeddedVocalsDto { Entry = VOCALS_ENTRY } : null,
+            EmbeddedVocals = embed?.Vocals is not null ? new EmbeddedAudioDto { Entry = VOCALS_ENTRY } : null,
+            EmbeddedKaraoke = embed?.Karaoke is not null ? new EmbeddedAudioDto { Entry = KARAOKE_ENTRY } : null,
         };
-        using var file = File.Create(projectPath);
+        var temporary = Path.Combine(projectDir, $".{Guid.NewGuid():N}.lrceditor.tmp");
+        try
+        {
+            Write(temporary, dto, embed);
+            if (File.Exists(projectPath)) File.Replace(temporary, projectPath, null);
+            else File.Move(temporary, projectPath);
+        }
+        finally
+        {
+            File.Delete(temporary);
+        }
+    }
+
+    private static void Write(string path, ProjectDto dto, ProjectMedia? embed)
+    {
+        using var file = File.Create(path);
         using var gz = new GZipStream(file, CompressionLevel.Optimal);
         if (embed is null)
         {
@@ -112,8 +190,21 @@ public static class ProjectFile
         // The JSON comes first, so that a reader learns the layout before the large audio entries.
         WriteEntry(tar, JSON_ENTRY, JsonSerializer.SerializeToUtf8Bytes(dto, OPTIONS));
         if (embed.Song is { } song) WriteEntry(tar, dto.EmbeddedSong!.Entry!, song.Data);
-        if (embed.Vocals is { } vocals) WriteEntry(tar, VOCALS_ENTRY, ToWav(vocals));
+        if (embed.Vocals is { } vocals) WriteEntry(tar, VOCALS_ENTRY, WavFile.ToBytes(PcmMemoryStream.FromMono(vocals.Samples, vocals.Rate)));
+        if (embed.Karaoke is { } karaoke) WriteEntry(tar, KARAOKE_ENTRY, WavFile.ToBytes(karaoke));
     }
+
+    /// <summary>
+    /// The song entry is in the root of the archive. A name that another entry uses gets a prefix. Case does not count,
+    /// because the archive can be unpacked on Windows. Older files have the song in a song folder, and the JSON
+    /// names it.
+    /// </summary>
+    private static string SongEntry(string fileName) =>
+        fileName.Equals(JSON_ENTRY, StringComparison.OrdinalIgnoreCase)
+        || fileName.Equals(VOCALS_ENTRY, StringComparison.OrdinalIgnoreCase)
+        || fileName.Equals(KARAOKE_ENTRY, StringComparison.OrdinalIgnoreCase)
+            ? "song-" + fileName
+            : fileName;
 
     private static void WriteEntry(TarWriter tar, string name, byte[] data)
     {
@@ -154,23 +245,51 @@ public static class ProjectFile
 
         var doc = new LyricDocument();
         foreach (var (k, v) in dto.Tags ?? []) doc.Tags[k] = v;
-        foreach (var l in dto.Lines ?? []) doc.Add(l.TimeMs, l.Text ?? "");
+        foreach (var l in dto.Lines ?? [])
+        {
+            var text = l.Text ?? "";
+            doc.Add(new LyricLine(l.TimeMs, text, WordTimes.Create(text, l.WordOffsets ?? [], l.WordsEnd)));
+        }
 
         var projectDir = Path.GetDirectoryName(Path.GetFullPath(projectPath))!;
         var stored = dto.Song?.AbsolutePath ?? "";
-        string? resolved = null;
-        if (!string.IsNullOrEmpty(dto.Song?.RelativePath))
-        {
-            var candidate = Path.GetFullPath(Path.Combine(projectDir, dto.Song.RelativePath));
-            if (File.Exists(candidate)) resolved = candidate;
-        }
-        if (resolved is null && stored.Length > 0 && File.Exists(stored)) resolved = stored;
+        var resolved = FindSong(projectDir, dto.Song?.RelativePath) ?? FindSong(projectDir, stored);
         GridSettings? grid = dto.BeatGrid is { } g
             ? new GridSettings(g.Bpm, g.OffsetMs, g.Division, Signature(g.BeatsPerBar, g.BeatUnit))
+            {
+                LaterSections = g.Sections is { Count: > 0 } later
+                    ? [.. later.Select(s => new TempoSection(s.StartMs, s.Bpm, s.OffsetMs, s.RestartsBar ?? false))]
+                    : null,
+            }
             : null;
         if (grid is { IsValid: false }) grid = null;
         var media = entries is null ? null : ReadMedia(dto, entries);
-        return new LoadedProject(resolved, doc, stored, grid, media);
+        return new LoadedProject(resolved, doc, stored, grid, media)
+        {
+            Speed = PlaybackSpeed.Steps[PlaybackSpeed.IndexOf(dto.Speed ?? 1)],
+            Decoder = dto.Decoder switch
+            {
+                FFMPEG_DECODER => SongDecoder.Ffmpeg,
+                WINDOWS_DECODER => SongDecoder.Windows,
+                _ => null,
+            },
+        };
+    }
+
+    /// <summary>
+    /// The full path of an existing song, or null. A network path counts only on the share of the project. Otherwise, a
+    /// project from another person could make Windows send sign-in data to a foreign server.
+    /// </summary>
+    private static string? FindSong(string projectDir, string? path)
+    {
+        if (string.IsNullOrEmpty(path) || path.Contains('\0')) return null;
+        var full = Path.GetFullPath(Path.Combine(projectDir, path));
+        // The second form is another prefix for device and network paths.
+        var isNetwork = full.StartsWith(@"\\", StringComparison.Ordinal)
+                        || full.StartsWith(@"\??\", StringComparison.Ordinal);
+        if (isNetwork && !string.Equals(Path.GetPathRoot(full), Path.GetPathRoot(projectDir),
+                StringComparison.OrdinalIgnoreCase)) return null;
+        return File.Exists(full) ? full : null;
     }
 
     /// <summary>
@@ -199,7 +318,7 @@ public static class ProjectFile
         return entries;
     }
 
-    /// <summary>The audio of a version 2 file. A missing entry or a bad vocal file throws.</summary>
+    /// <summary>The audio of a version 2 file. A missing entry or a bad WAV file throws.</summary>
     private static ProjectMedia? ReadMedia(ProjectDto dto, Dictionary<string, byte[]> entries)
     {
         EmbeddedSong? song = null;
@@ -212,77 +331,30 @@ public static class ProjectFile
         EmbeddedVocals? vocals = null;
         if (dto.EmbeddedVocals is { } v)
         {
-            if (v.Entry is null || !entries.TryGetValue(v.Entry, out var wav))
-                throw new InvalidDataException("The embedded vocals have no entry.");
-            vocals = FromWav(wav);
+            var mono = WavFile.Parse(Entry(v, "vocals"), "embedded vocals", 1);
+            vocals = new EmbeddedVocals(mono.WaveFormat.SampleRate, Samples(mono));
         }
-        var media = new ProjectMedia(song, vocals);
+        var karaoke = dto.EmbeddedKaraoke is { } k ? WavFile.Parse(Entry(k, "karaoke"), "embedded karaoke", 2) : null;
+        var media = new ProjectMedia(song, vocals, karaoke);
         return media.IsEmpty ? null : media;
+
+        byte[] Entry(EmbeddedAudioDto audio, string name) =>
+            audio.Entry is not null && entries.TryGetValue(audio.Entry, out var wav)
+                ? wav
+                : throw new InvalidDataException($"The embedded {name} audio has no entry.");
     }
 
-    /// <summary>A 16-bit mono PCM WAV file of the samples.</summary>
-    private static byte[] ToWav(EmbeddedVocals vocals)
+    private static float[] Samples(PcmMemoryStream audio)
     {
-        var dataBytes = vocals.Samples.Length * 2;
-        var wav = new byte[44 + dataBytes];
-        var span = wav.AsSpan();
-        "RIFF"u8.CopyTo(span);
-        BinaryPrimitives.WriteInt32LittleEndian(span[4..], 36 + dataBytes);
-        "WAVEfmt "u8.CopyTo(span[8..]);
-        BinaryPrimitives.WriteInt32LittleEndian(span[16..], 16);
-        BinaryPrimitives.WriteInt16LittleEndian(span[20..], 1);
-        BinaryPrimitives.WriteInt16LittleEndian(span[22..], 1);
-        BinaryPrimitives.WriteInt32LittleEndian(span[24..], vocals.Rate);
-        BinaryPrimitives.WriteInt32LittleEndian(span[28..], vocals.Rate * 2);
-        BinaryPrimitives.WriteInt16LittleEndian(span[32..], 2);
-        BinaryPrimitives.WriteInt16LittleEndian(span[34..], 16);
-        "data"u8.CopyTo(span[36..]);
-        BinaryPrimitives.WriteInt32LittleEndian(span[40..], dataBytes);
-        for (var i = 0; i < vocals.Samples.Length; i++)
-            BinaryPrimitives.WriteInt16LittleEndian(span[(44 + i * 2)..], PcmRecorder.ToShort(vocals.Samples[i]));
-        return wav;
-    }
-
-    /// <summary>
-    /// Reads a 16-bit mono PCM WAV file. Chunks other than "fmt " and "data" are skipped. Any other layout throws.
-    /// </summary>
-    private static EmbeddedVocals FromWav(byte[] wav)
-    {
-        var span = wav.AsSpan();
-        if (span.Length < 12 || !span[..4].SequenceEqual("RIFF"u8) || !span[8..12].SequenceEqual("WAVE"u8))
-            throw new InvalidDataException("The embedded vocals are not a WAV file.");
-        var rate = 0;
-        var at = 12;
-        while (at + 8 <= span.Length)
+        var pcm = new byte[audio.Length];
+        audio.ReadExactly(pcm, 0, pcm.Length);
+        var samples = new float[pcm.Length / 2];
+        for (var i = 0; i < samples.Length; i++)
         {
-            var id = span.Slice(at, 4);
-            var size = BinaryPrimitives.ReadInt32LittleEndian(span[(at + 4)..]);
-            var body = at + 8;
-            if (size < 0 || body + size > span.Length)
-                throw new InvalidDataException("The embedded vocals have a chunk past the end of the file.");
-            if (id.SequenceEqual("fmt "u8))
-            {
-                if (size < 16 || BinaryPrimitives.ReadInt16LittleEndian(span[body..]) != 1
-                    || BinaryPrimitives.ReadInt16LittleEndian(span[(body + 2)..]) != 1
-                    || BinaryPrimitives.ReadInt16LittleEndian(span[(body + 14)..]) != 16)
-                    throw new InvalidDataException("The embedded vocals are not 16-bit mono PCM.");
-                rate = BinaryPrimitives.ReadInt32LittleEndian(span[(body + 4)..]);
-            }
-            else if (id.SequenceEqual("data"u8))
-            {
-                if (rate <= 0) throw new InvalidDataException("The embedded vocals have no valid format chunk.");
-                var samples = new float[size / 2];
-                for (var i = 0; i < samples.Length; i++)
-                {
-                    var value = BinaryPrimitives.ReadInt16LittleEndian(span[(body + i * 2)..]);
-                    samples[i] = value < 0 ? value / 32768f : value / 32767f;
-                }
-                return new EmbeddedVocals(rate, samples);
-            }
-            // RIFF chunks are padded to an even length.
-            at = body + size + (size & 1);
+            var value = BinaryPrimitives.ReadInt16LittleEndian(pcm.AsSpan(i * 2));
+            samples[i] = value < 0 ? value / 32768f : value / 32767f;
         }
-        throw new InvalidDataException("The embedded vocals have no data chunk.");
+        return samples;
     }
 
     /// <summary>A stored time signature, or 4/4 if it is missing or out of range.</summary>
@@ -296,11 +368,18 @@ public static class ProjectFile
         public Dictionary<string, string>? Tags { get; init; }
         public List<LineDto>? Lines { get; init; }
 
+        // Written only if it is not 1.
+        public double? Speed { get; init; }
+
+        // The decoder that the times fit. Older files do not have it.
+        public string? Decoder { get; init; }
+
         public GridDto? BeatGrid { get; init; }
 
         // Version 2 only. Each names its tar entry.
         public EmbeddedSongDto? EmbeddedSong { get; init; }
-        public EmbeddedVocalsDto? EmbeddedVocals { get; init; }
+        public EmbeddedAudioDto? EmbeddedVocals { get; init; }
+        public EmbeddedAudioDto? EmbeddedKaraoke { get; init; }
     }
 
     private sealed class EmbeddedSongDto
@@ -309,7 +388,7 @@ public static class ProjectFile
         public string? Entry { get; init; }
     }
 
-    private sealed class EmbeddedVocalsDto
+    private sealed class EmbeddedAudioDto
     {
         public string? Entry { get; init; }
     }
@@ -321,6 +400,19 @@ public static class ProjectFile
         public double Division { get; init; }
         public int? BeatsPerBar { get; init; }
         public int? BeatUnit { get; init; }
+
+        // The second and later tempo sections. A file without it has one tempo.
+        public List<SectionDto>? Sections { get; init; }
+    }
+
+    private sealed class SectionDto
+    {
+        public long StartMs { get; init; }
+        public double Bpm { get; init; }
+        public double OffsetMs { get; init; }
+
+        // Written only for a bar restart.
+        public bool? RestartsBar { get; init; }
     }
 
     private sealed class SongDto
@@ -333,5 +425,11 @@ public static class ProjectFile
     {
         public long TimeMs { get; init; }
         public string? Text { get; init; }
+
+        // One entry for each word, in ms from the line start. Null is a word without a time.
+        public List<long?>? WordOffsets { get; init; }
+
+        // The end of the last word, in ms from the line start.
+        public long? WordsEnd { get; init; }
     }
 }
