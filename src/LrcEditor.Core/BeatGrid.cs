@@ -1,7 +1,7 @@
 // Fixed-tempo beat grid. Grid points for division d are OffsetMs + k * BeatMs * d for any integer k.
 namespace LrcEditor.Core;
 
-public sealed record BeatGrid
+public sealed record BeatGrid : IBeatGrid
 {
     public BeatGrid(double bpm, double offsetMs)
     {
@@ -80,6 +80,16 @@ public sealed record BeatGrid
             if ((k % perBeat + perBeat) % perBeat != 0) yield return Round(OffsetMs + k * step);
     }
 
+    /// <summary>Like <see cref="Subdivisions"/>, for the points in [fromMs, toMs).</summary>
+    public IEnumerable<long> SubdivisionsBetween(double fromMs, double toMs, double division)
+    {
+        var step = Step(division);
+        var perBeat = (long)Math.Round(1 / division);
+        if (perBeat <= 1) yield break;
+        for (var k = (long)Math.Ceiling((fromMs - OffsetMs) / step); OffsetMs + k * step < toMs; k++)
+            if (k % perBeat != 0) yield return Round(OffsetMs + k * step);
+    }
+
     private bool IsBarIndex(long k) => (k % BeatsPerBar + BeatsPerBar) % BeatsPerBar == 0;
 
     private double Step(double division)
@@ -89,5 +99,5 @@ public sealed record BeatGrid
         return BeatMs * division;
     }
 
-    private static long Round(double ms) => (long)Math.Round(ms, MidpointRounding.AwayFromZero);
+    internal static long Round(double ms) => (long)Math.Round(ms, MidpointRounding.AwayFromZero);
 }

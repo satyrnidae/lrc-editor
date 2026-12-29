@@ -25,6 +25,32 @@ public sealed class MetronomeClicksTests
         Assert.Equal(0f, Peak(buffer, RATE * 100 / 1000, buffer.Length));
     }
 
+    [Theory]
+    [InlineData(-5, 0)]
+    [InlineData(0, 0)]
+    [InlineData(25, 0.5)]
+    [InlineData(MetronomeClicks.NORMAL_VOLUME, 1)]
+    [InlineData(100, 2)]
+    [InlineData(150, 2)]
+    public void Gain_IsLinear(int percent, float gain) => Assert.Equal(gain, MetronomeClicks.Gain(percent));
+
+    [Fact]
+    public void Mix_Gain_ScalesTheClickOnly()
+    {
+        // The beat at 500 ms does not reach full scale at gain 2. The song samples are at 0.1.
+        float[] Mix(float gain)
+        {
+            var buffer = new float[RATE * 100 / 1000];
+            Array.Fill(buffer, 0.1f);
+            MetronomeClicks.Mix(buffer, 1, RATE, 495, GRID, 1, gain);
+            return buffer;
+        }
+        var normal = Mix(1);
+        Assert.True(Peak(normal, 0, normal.Length) > 0.2f);
+        Assert.All(Mix(0), s => Assert.Equal(0.1f, s));
+        Assert.All(normal.Zip(Mix(2)), p => Assert.Equal(2 * (p.First - 0.1f), p.Second - 0.1f, 1e-6f));
+    }
+
     [Fact]
     public void Mix_BarClickIsLouderThanBeatClick()
     {

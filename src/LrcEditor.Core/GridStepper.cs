@@ -1,4 +1,4 @@
-// Grid steps for the transport buttons. A back step soon after the previous step continues from that step's
+// Grid steps and line steps for the transport. A back step soon after the previous step continues from that step's
 // target, so repeated back presses during playback do not land on the same grid point again.
 namespace LrcEditor.Core;
 
@@ -17,12 +17,17 @@ public sealed class GridStepper(Func<long> clockMs)
     {
     }
 
+    /// <summary>A step to the previous or next grid point.</summary>
+    public long? Step(long position, IBeatGrid grid, double division, bool forward, long durationMs) =>
+        Step(position, forward, start => Quantizer.StepTarget(start, grid, division, forward, durationMs));
+
     /// <summary>
-    /// Returns the seek target, or null for no move. A back step uses the previous target as its start point if
-    /// the previous step was less than <see cref="RECENCY_WINDOW_MS"/> ago and the playhead moved forward from that
-    /// target by no more than the elapsed time. A seek to another place in between fails the second check.
+    /// Returns the seek target, or null for no move. targetFrom gives the target from a start point. A back step uses
+    /// the previous target as its start point if the previous step was less than <see cref="RECENCY_WINDOW_MS"/> ago
+    /// and the playhead moved forward from that target by no more than the elapsed time. A seek to another place in
+    /// between fails the second check.
     /// </summary>
-    public long? Step(long position, BeatGrid grid, double division, bool forward, long durationMs)
+    public long? Step(long position, bool forward, Func<long, long?> targetFrom)
     {
         var now = clockMs();
         var start = position;
@@ -32,7 +37,7 @@ public sealed class GridStepper(Func<long> clockMs)
             var moved = position - last;
             if (elapsed <= RECENCY_WINDOW_MS && moved >= 0 && moved <= elapsed + TOLERANCE_MS) start = last;
         }
-        var target = Quantizer.StepTarget(start, grid, division, forward, durationMs);
+        var target = targetFrom(start);
         if (target is not null)
         {
             _lastTarget = target;
