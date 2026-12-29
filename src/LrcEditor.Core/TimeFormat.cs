@@ -1,4 +1,4 @@
-// Formats milliseconds as LRC mm:ss.xx and parses mm:ss[.f{1,3}] text back to milliseconds.
+// Formats milliseconds as LRC mm:ss.xx or as exact mm:ss.fff, and parses mm:ss[.f{1,3}] text back to milliseconds.
 using System.Globalization;
 using System.Text.RegularExpressions;
 
@@ -18,6 +18,13 @@ public static partial class TimeFormat
         var seconds = cs / 100 % 60;
         var hundredths = cs % 100;
         return string.Create(CultureInfo.InvariantCulture, $"{minutes:00}:{seconds:00}.{hundredths:00}");
+    }
+
+    /// <summary>Formats as mm:ss.fff without rounding, for the time display and the clipboard.</summary>
+    public static string FormatExact(long ms)
+    {
+        if (ms < 0) ms = 0;
+        return string.Create(CultureInfo.InvariantCulture, $"{ms / 60000:00}:{ms / 1000 % 60:00}.{ms % 1000:000}");
     }
 
     public static bool TryParse(string text, out long ms)
