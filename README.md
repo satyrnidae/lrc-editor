@@ -23,7 +23,8 @@ the changes, but examine the code before you use it in your own work.
      text in the table.
 4. To get approximate times for all lines, use Edit > Whisper > Generate timings. The first use downloads a speech
    model of 190 MB.
-   - Note that it is at time of writing still woefully inaccurate. Use manual placement for best results.
+   - Note that it is at time of writing still woefully inaccurate. Like on the verge of being removed inaccurate.
+     Use manual placement for best results.
 5. Correct the times in the table, or move the playhead with the arrow keys and the Playback menu.
 6. Save the project with File > Save (Ctrl+S). A project is a `.lyricproj` file.
 7. Export the lyrics:
