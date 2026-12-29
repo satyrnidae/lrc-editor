@@ -1,7 +1,10 @@
 # Hyperion LRC Editor
 
-Hyperion LRC Editor is a Windows tool that adds timestamps to song lyrics. It exports time-synchronized lyrics `.lrc` files and
-unsynced lyrics as `.txt` files, in a format Plex Media Server supports.
+<img width="1086" height="643" alt="image" src="https://github.com/user-attachments/assets/2885fa2f-c78c-4f0c-ac9b-2d1b6feaf5ea" />
+
+Hyperion LRC Editor is a Windows tool that adds timestamps to song lyrics. It exports time-synchronized lyrics `.lrc`
+files and unsynced lyrics as `.txt` files, in a format Plex Media Server supports.
+
 
 ## AI disclosure
 
@@ -20,7 +23,8 @@ the changes, but examine the code before you use it in your own work.
      text in the table.
 4. To get approximate times for all lines, use Edit > Whisper > Generate timings. The first use downloads a speech
    model of 190 MB.
-   - Note that it is at time of writing still woefully inaccurate. Use manual placement for best results.
+   - Note that it is at time of writing still woefully inaccurate. Like on the verge of being removed inaccurate.
+     Use manual placement for best results.
 5. Correct the times in the table, or move the playhead with the arrow keys and the Playback menu.
 6. Save the project with File > Save (Ctrl+S). A project is a `.lyricproj` file.
 7. Export the lyrics:
