@@ -61,6 +61,31 @@ public sealed class ProjectFileTests : IDisposable
         Assert.Equal(song, loaded.StoredSongPath);
     }
 
+    [Fact]
+    public void Load_SongOnAnotherNetworkShare_IsNotOpened()
+    {
+        var (project, song, _) = Setup("network");
+        var share = $@"\\localhost\{song[0]}$\{song[3..]}";
+        foreach (var path in new[] { share, share.Replace('\\', '/'), @"\\?\UNC" + share[1..], @"\??\UNC" + share[1..] })
+        {
+            var text = System.Text.Json.JsonSerializer.Serialize(path);
+            File.WriteAllText(project,
+                $$"""{"version": 1, "song": {"relativePath": {{text}}, "absolutePath": {{text}} } }""");
+            Assert.Null(ProjectFile.Load(project).SongPath);
+        }
+    }
+
+    [Fact]
+    public void Save_FailsPartway_KeepsTheOldProject()
+    {
+        var (project, song, doc) = Setup("partway");
+        var before = File.ReadAllBytes(project);
+        var bad = new ProjectMedia(new EmbeddedSong("a.flac", [1]), new EmbeddedVocals(16000, null!));
+        Assert.ThrowsAny<Exception>(() => ProjectFile.Save(project, song, doc, null, bad));
+        Assert.Equal(before, File.ReadAllBytes(project));
+        Assert.Equal([project], Directory.GetFiles(Path.GetDirectoryName(project)!));
+    }
+
     private static string ReadGzipText(string path)
     {
         using var gz = new GZipStream(File.OpenRead(path), CompressionMode.Decompress);
@@ -121,6 +146,20 @@ public sealed class ProjectFileTests : IDisposable
         Assert.Equal(new TimeSignature(6, 8), ProjectFile.Load(project).Grid!.Signature);
     }
 
+    [Theory]
+    [InlineData(0.25, 0.25)]
+    [InlineData(2, 2)]
+    [InlineData(1, 1)]
+    [InlineData(0.7, 1)]
+    [InlineData(-3, 1)]
+    public void Save_Load_KeepsASpeedOfTheSlider(double speed, double expected)
+    {
+        var (project, song, doc) = Setup("speed");
+        ProjectFile.Save(project, song, doc, speed: speed);
+        Assert.Equal(expected, ProjectFile.Load(project).Speed);
+        Assert.Equal(!PlaybackSpeed.Same(speed, 1), ReadGzipText(project).Contains("\"speed\""));
+    }
+
     [Fact]
     public void Save_WritesFourFour()
     {
@@ -135,9 +174,9 @@ public sealed class ProjectFileTests : IDisposable
     public void Save_Load_RoundTripsLargestTimeSignature()
     {
         var (project, song, doc) = Setup("maxsig");
-        var grid = new GridSettings(120, 0, 1, new TimeSignature(24, 24));
+        var grid = new GridSettings(120, 0, 1, new TimeSignature(100, 24));
         ProjectFile.Save(project, song, doc, grid);
-        Assert.Equal(new TimeSignature(24, 24), ProjectFile.Load(project).Grid!.Signature);
+        Assert.Equal(new TimeSignature(100, 24), ProjectFile.Load(project).Grid!.Signature);
     }
 
     [Fact]
@@ -153,6 +192,39 @@ public sealed class ProjectFileTests : IDisposable
         File.WriteAllText(project, json.ToJsonString());
         Assert.Equal(TimeSignature.DEFAULT, ProjectFile.Load(project).Grid!.Signature);
     }
+
+    [Fact]
+    public void Save_Load_RoundTripsTempoSections()
+    {
+        var (project, song, doc) = Setup("sections");
+        var map = new TempoMap([new TempoSection(0, 124.03, 12.5), new TempoSection(60000, 140, 60010.25),
+            new TempoSection(75000, 140, 75010.5, true), new TempoSection(90000, 90, 90000)], 3);
+        ProjectFile.Save(project, song, doc, GridSettings.From(map, 0.25, new TimeSignature(3, 4)));
+
+        var loaded = ProjectFile.Load(project).Grid!.ToMap();
+
+        Assert.Equal(map.Sections, loaded.Sections);
+        Assert.Equal(3, loaded.BeatsPerBar);
+    }
+
+    [Fact]
+    public void Save_OneTempo_WritesNoSections()
+    {
+        var (project, song, doc) = Setup("onetempo");
+        ProjectFile.Save(project, song, doc, GridSettings.From(new TempoMap(120, 0), 1, TimeSignature.DEFAULT));
+        Assert.DoesNotContain("sections", ReadGzipText(project));
+        Assert.Single(ProjectFile.Load(project).Grid!.ToMap().Sections);
+    }
+
+    [Theory]
+    [InlineData(0, 120)]
+    [InlineData(5000, 10)]
+    [InlineData(4000, 120)]
+    public void GridSettings_BadLaterSection_IsInvalid(long startMs, double bpm) =>
+        Assert.False(new GridSettings(120, 0, 1)
+        {
+            LaterSections = [new TempoSection(4000, 100, 0), new TempoSection(startMs, bpm, 0)],
+        }.IsValid);
 
     [Fact]
     public void Load_WithoutGrid_GridIsNull()
@@ -180,10 +252,11 @@ public sealed class ProjectFileTests : IDisposable
     [Theory]
     [InlineData(0.125, true)]
     [InlineData(0.0625, true)]
-    [InlineData(0.03125, false)]
+    [InlineData(0.03125, true)]
+    [InlineData(0.015625, false)]
     [InlineData(GridSettings.AUTO_DIVISION, true)]
     [InlineData(-1.0, false)]
-    public void GridSettings_Division_ThirtySecondAndSixtyFourthAreValid(double division, bool valid) =>
+    public void GridSettings_Division_DownToOneHundredTwentyEighthIsValid(double division, bool valid) =>
         Assert.Equal(valid, new GridSettings(120, 0, division).IsValid);
 
     [Fact]
@@ -218,9 +291,53 @@ public sealed class ProjectFileTests : IDisposable
         ProjectFile.Save(project, song, doc, null,
             new ProjectMedia(new EmbeddedSong("a.flac", [1, 2, 3]), new EmbeddedVocals(16000, [0.1f])));
         var entries = ReadTarEntries(project);
-        Assert.Equal(["project.json", "song/a.flac", "vocals.wav"], entries.Select(e => e.Name));
+        Assert.Equal(["project.json", "a.flac", "vocals.wav"], entries.Select(e => e.Name));
         Assert.Contains("\"version\": 2", Encoding.UTF8.GetString(entries[0].Data));
         Assert.Equal([1, 2, 3], entries[1].Data);
+    }
+
+    [Fact]
+    public void Save_WithKaraoke_RoundTripsStereo()
+    {
+        var (project, song, doc) = Setup("embedkaraoke");
+        byte[] pcm = [1, 0, 2, 0, 255, 127, 0, 128];
+        ProjectFile.Save(project, song, doc, null,
+            new ProjectMedia(Karaoke: PcmMemoryStream.FromPcm16(pcm, 44100, 2)));
+        Assert.Equal(["project.json", "karaoke.wav"], ReadTarEntries(project).Select(e => e.Name));
+        var media = ProjectFile.Load(project).Media!;
+        Assert.Null(media.Vocals);
+        var format = media.Karaoke!.WaveFormat;
+        Assert.Equal((44100, 2, 16), (format.SampleRate, format.Channels, format.BitsPerSample));
+        var read = new byte[media.Karaoke.Length];
+        media.Karaoke.ReadExactly(read);
+        Assert.Equal(pcm, read);
+    }
+
+    [Theory]
+    [InlineData("karaoke.wav")]
+    [InlineData("Vocals.wav")]
+    [InlineData("project.json")]
+    public void Save_SongNamedLikeAnotherEntry_KeepsBoth(string name)
+    {
+        var (project, song, doc) = Setup("sameentry");
+        ProjectFile.Save(project, song, doc, null,
+            new ProjectMedia(new EmbeddedSong(name, [1, 2, 3]), new EmbeddedVocals(16000, [0.1f])));
+        Assert.Equal(["project.json", "song-" + name, "vocals.wav"], ReadTarEntries(project).Select(e => e.Name));
+        var media = ProjectFile.Load(project).Media!;
+        Assert.Equal(name, media.Song!.FileName);
+        Assert.Equal([1, 2, 3], media.Song.Data);
+        Assert.Single(media.Vocals!.Samples);
+    }
+
+    [Fact]
+    public void Load_SongInTheOldFolder_StillOpens()
+    {
+        var (project, _, _) = Setup("oldfolder");
+        const string JSON = """{"version": 2, "embeddedSong": {"fileName": "a.flac", "entry": "song/a.flac"}}""";
+        WriteTarGz(project, ("project.json", Encoding.UTF8.GetBytes(JSON)), ("song/a.flac", [1, 2, 3]));
+        var song = ProjectFile.Load(project).Media!.Song!;
+        Assert.Equal("a.flac", song.FileName);
+        Assert.Equal([1, 2, 3], song.Data);
     }
 
     [Fact]
@@ -271,7 +388,7 @@ public sealed class ProjectFileTests : IDisposable
     public void Load_TarWithoutJsonFirst_Throws()
     {
         var (project, _, _) = Setup("nojsonfirst");
-        WriteTarGz(project, ("song/a.flac", [1]), ("project.json", Encoding.UTF8.GetBytes("{\"version\": 2}")));
+        WriteTarGz(project, ("song/a.flac", [1]), ("project.json", "{\"version\": 2}"u8.ToArray()));
         Assert.Throws<InvalidDataException>(() => ProjectFile.Load(project));
     }
 
@@ -307,9 +424,9 @@ public sealed class ProjectFileTests : IDisposable
     public void Load_JsonWithUstarAtTarOffset_LoadsAsJson()
     {
         var (project, _, _) = Setup("ustar");
-        const string head = "{\"version\": 1, \"lines\": [{\"timeMs\": 0, \"text\": \"";
-        var text = new string('a', 257 - head.Length) + "ustar" + new string('b', 300);
-        File.WriteAllText(project, head + text + "\"}]}");
+        const string HEAD = "{\"version\": 1, \"lines\": [{\"timeMs\": 0, \"text\": \"";
+        var text = new string('a', 257 - HEAD.Length) + "ustar" + new string('b', 300);
+        File.WriteAllText(project, HEAD + text + "\"}]}");
         Assert.Equal(text, ProjectFile.Load(project).Document.Lines[0].Text);
     }
 

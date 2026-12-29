@@ -275,11 +275,12 @@ public sealed class LyricsLookup(HttpClient http, string? musixmatchApiKey,
             var status = MusixmatchStatus(body);
             if (status == MUSIXMATCH_NOT_FOUND) return null;
             if (status == MUSIXMATCH_UNAUTHORIZED)
-                throw new LyricsLookupException("Musixmatch rejects the API key in settings.json.");
+                throw new LyricsLookupException("Musixmatch rejects the API key in Tools > Options.");
             if (status != MUSIXMATCH_OK) throw new LyricsLookupException($"Musixmatch answered with status {status}.");
             return MusixmatchLyrics(body);
         }
-        catch (JsonException ex)
+        // JSON that is not an object gives an InvalidOperationException.
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
             throw new LyricsLookupException("Musixmatch sent an unreadable answer.", ex);
         }
