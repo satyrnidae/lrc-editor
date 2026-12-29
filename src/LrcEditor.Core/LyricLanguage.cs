@@ -4,7 +4,7 @@ namespace LrcEditor.Core;
 
 public static class LyricLanguage
 {
-    private const string AUTO = "auto";
+    public const string AUTO = "auto";
 
     /// <summary>Common short words per language, after <see cref="WordAligner.Words"/> folding.</summary>
     private static readonly (string Code, HashSet<string> Words)[] COMMON_WORDS =

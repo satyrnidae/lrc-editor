@@ -52,10 +52,15 @@ public static class LyricAligner
         return string.Join(' ', kept);
     }
 
+    /// <summary>
+    /// Guesses the times of the lines. findFfmpeg gives the FFmpeg programs of the open song. Without it, the normal
+    /// search applies.
+    /// </summary>
     public static async Task<IReadOnlyList<LineTiming>> AlignAsync(string songPath, IReadOnlyList<string> lines,
-        IWordRecognizer recognizer, IProgress<(string Stage, double Fraction)>? progress, CancellationToken ct)
+        IWordRecognizer recognizer, IProgress<(string Stage, double Fraction)>? progress, CancellationToken ct,
+        Func<FfmpegTools?>? findFfmpeg = null)
     {
-        var (split, durationMs) = await ExtractAsync(songPath, progress, ct);
+        var (split, durationMs) = await ExtractAsync(songPath, progress, ct, findFfmpeg);
 
         progress?.Report((ALIGN_STAGE, 0));
         var prompt = Prompt(lines);
@@ -86,9 +91,10 @@ public static class LyricAligner
     /// lyrics to choose between the passes.
     /// </summary>
     public static async Task<IReadOnlyList<LyricLine>> TranscribeAsync(string songPath, IWordRecognizer recognizer,
-        IProgress<(string Stage, double Fraction)>? progress, CancellationToken ct)
+        IProgress<(string Stage, double Fraction)>? progress, CancellationToken ct,
+        Func<FfmpegTools?>? findFfmpeg = null)
     {
-        var (split, _) = await ExtractAsync(songPath, progress, ct);
+        var (split, _) = await ExtractAsync(songPath, progress, ct, findFfmpeg);
         progress?.Report((TRANSCRIBE_STAGE, 0));
         var hearProgress = progress is null ? null : new Relay(f => progress.Report((TRANSCRIBE_STAGE, f)));
         var words = await Task.Run(
@@ -98,17 +104,19 @@ public static class LyricAligner
 
     /// <summary>Reads the song and splits it into vocals and mix on a thread-pool thread.</summary>
     private static async Task<(VocalSplit Split, long DurationMs)> ExtractAsync(string songPath,
-        IProgress<(string Stage, double Fraction)>? progress, CancellationToken ct)
+        IProgress<(string Stage, double Fraction)>? progress, CancellationToken ct, Func<FfmpegTools?>? findFfmpeg)
     {
         ct.ThrowIfCancellationRequested();
         progress?.Report((EXTRACT_STAGE, 0));
-        return await Task.Run(() =>
+        var result = await BackgroundWork.Run(() =>
         {
-            using var reader = AudioReader.Open(songPath);
+            using var reader = AudioReader.Open(songPath, findFfmpeg ?? FfmpegTools.Find);
             var extractProgress = progress is null ? null : new Relay(f => progress.Report((EXTRACT_STAGE, f)));
             var s = VocalExtractor.Split(reader.Samples, extractProgress, ct, reader.TotalFrames);
             return (s, (long)reader.TotalTime.TotalMilliseconds);
         }, ct);
+        ct.ThrowIfCancellationRequested();
+        return result;
     }
 
     private sealed class Relay(Action<double> report) : IProgress<double>

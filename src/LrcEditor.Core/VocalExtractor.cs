@@ -13,6 +13,21 @@ public sealed record VocalSplit(float[] Vocals, float[]? Mix);
 public static class VocalExtractor
 {
     public const int OUTPUT_RATE = 16000;
+
+    /// <summary>
+    /// Moves samples at OUTPUT_RATE by a number of ms. A move to an earlier time cuts the start, and a move to a later
+    /// time adds silence there.
+    /// </summary>
+    public static float[] Shift(float[] samples, long ms)
+    {
+        var count = (int)(ms * OUTPUT_RATE / 1000);
+        return count switch
+        {
+            0 => samples,
+            < 0 => samples[Math.Min(-count, samples.Length)..],
+            _ => [.. new float[count], .. samples],
+        };
+    }
     private const int FRAME_SIZE = 1024;
     private const int FFT_ORDER = 10;
     private const int HOP = 256;
