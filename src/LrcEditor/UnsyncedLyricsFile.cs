@@ -8,8 +8,8 @@ internal static class UnsyncedLyricsFile
 {
     /// <summary>
     /// Asks for a path and writes the text to a .txt file: CRLF line ends, UTF-8 without a byte order mark.
-    /// suggestedPath gives the proposed folder and name. A path in protectedPaths is refused. Returns true if the
-    /// file was written.
+    /// suggestedPath gives the proposed folder and name. A path in protectedPaths is refused. These are full paths.
+    /// Returns true if the file was written.
     /// </summary>
     public static bool Save(IWin32Window owner, string title, string text, string? suggestedPath,
         IReadOnlyCollection<string> protectedPaths)
@@ -27,7 +27,7 @@ internal static class UnsyncedLyricsFile
         // The file is always a .txt file. A name with another extension gets .txt added.
         var target = Path.GetFullPath(dlg.FileName);
         if (!string.Equals(Path.GetExtension(target), ".txt", StringComparison.OrdinalIgnoreCase)) target += ".txt";
-        if (protectedPaths.Any(p => string.Equals(Path.GetFullPath(p), target, StringComparison.OrdinalIgnoreCase)))
+        if (protectedPaths.Contains(target, StringComparer.OrdinalIgnoreCase))
         {
             MessageBox.Show(owner, "That is the song file. The lyrics are saved to a separate text file only.", title,
                 MessageBoxButtons.OK, MessageBoxIcon.Warning);
