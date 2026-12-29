@@ -19,7 +19,8 @@ public sealed class MetronomeSampleProvider(ISampleProvider source, WaveStream p
 
     // The UI thread sets these and the audio thread reads them.
     private volatile bool _enabled;
-    private volatile BeatGrid? _grid;
+    private volatile IBeatGrid? _grid;
+    private volatile float _gain = 1;
 
     public bool Enabled
     {
@@ -27,10 +28,17 @@ public sealed class MetronomeSampleProvider(ISampleProvider source, WaveStream p
         set => _enabled = value;
     }
 
-    public BeatGrid? Grid
+    public IBeatGrid? Grid
     {
         get => _grid;
         set => _grid = value;
+    }
+
+    /// <summary>The factor for the click level. See MetronomeClicks.Gain.</summary>
+    public float Gain
+    {
+        get => _gain;
+        set => _gain = value;
     }
 
     public WaveFormat WaveFormat => source.WaveFormat;
@@ -51,7 +59,7 @@ public sealed class MetronomeSampleProvider(ISampleProvider source, WaveStream p
         var frames = read / channels;
         _songMs += frames * 1000.0 * speed / WaveFormat.SampleRate;
         if (_enabled && _grid is { } grid && read > 0)
-            MetronomeClicks.Mix(buffer[..read], channels, WaveFormat.SampleRate, startMs, grid, speed);
+            MetronomeClicks.Mix(buffer[..read], channels, WaveFormat.SampleRate, startMs, grid, speed, _gain);
         return read;
     }
 }

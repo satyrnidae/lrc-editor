@@ -1,4 +1,4 @@
-// Saves unsynced lyrics to a separate text file. The Unsynced lyrics window and File > Export as unsynced lyrics
+// Saves unsynced lyrics to a separate text file. The Unsynced lyrics window and File > Export unsynced lyrics
 // share it. It never writes the song file, so the song and its tags never change.
 using System.Text;
 
@@ -33,6 +33,10 @@ internal static class UnsyncedLyricsFile
                 MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return false;
         }
+        // The dialog asked only about the name without the added .txt.
+        if (target != Path.GetFullPath(dlg.FileName) && File.Exists(target) &&
+            MessageBox.Show(owner, $"{Path.GetFileName(target)} already exists.\nDo you want to replace it?", title,
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return false;
         try
         {
             File.WriteAllText(target, text.ReplaceLineEndings("\r\n"), new UTF8Encoding(false));

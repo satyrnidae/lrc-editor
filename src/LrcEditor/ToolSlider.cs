@@ -8,15 +8,21 @@ namespace LrcEditor;
 /// <summary>
 /// Draws the track and the pentagonal thumb (pointing down) with the system trackbar style, on a transparent
 /// background. RoundThumb draws a circle instead, and FillColor fills the track to the left of the thumb. The mouse
-/// drags or clicks the thumb to a value, the arrow keys and the mouse wheel step it, and Home and End go to the ends.
+/// drags or clicks the thumb to a value, and the mouse wheel steps it. Only the Tab key gives the slider the focus. The
+/// arrow keys then step it, and Home and End go to the ends.
 /// </summary>
-internal sealed class ToolSlider : Control
+public sealed class ToolSlider : Control
 {
     // The system size of the bottom-pointing thumb. The thumb is in the vertical middle of the control.
     private const int THUMB_WIDTH = 11;
     private const int THUMB_HEIGHT = 19;
     private const int TRACK_HEIGHT = 4;
     private const int ROUND_THUMB_SIZE = 13;
+    private const int STOP_MARK_HEIGHT = 3;
+
+    /// <summary>The space between the track and the marks.</summary>
+    private const int STOP_MARK_GAP = 2;
+
 
     private int _minimum;
     private int _maximum = 10;
@@ -24,7 +30,20 @@ internal sealed class ToolSlider : Control
     private bool _dragging;
     private bool _hot;
     private bool _roundThumb;
+    private bool _showStops;
+    // The share of black or white in the highlight thumb under the mouse or during a drag.
+    private const double THUMB_SHADE = 0.25;
+
+    /// <summary>The space between the top of the slider and the top of the tooltip, in pixels at 96 DPI.</summary>
+    private const int TOOLTIP_OFFSET = 24;
+
     private Color _fillColor = Color.Empty;
+    private ToolTip? _valueTip;
+
+    /// <summary>The time from the last wheel step until the tooltip closes, in milliseconds.</summary>
+    private const int WHEEL_TIP_MS = 1000;
+
+    private System.Windows.Forms.Timer? _wheelTipTimer;
 
     public ToolSlider()
     {
@@ -36,6 +55,12 @@ internal sealed class ToolSlider : Control
     }
 
     public event EventHandler? ValueChanged;
+
+    /// <summary>
+    /// The text of a tooltip above the thumb during a mouse drag or after a wheel step. Null shows no tooltip.
+    /// </summary>
+    [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Func<int, string>? ValueText { get; set; }
 
     [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public int Minimum
@@ -90,6 +115,18 @@ internal sealed class ToolSlider : Control
         }
     }
 
+    /// <summary>True draws a small vertical mark under the track at each value.</summary>
+    [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool ShowStops
+    {
+        get => _showStops;
+        set
+        {
+            _showStops = value;
+            Invalidate();
+        }
+    }
+
     /// <summary>The color of the track to the left of the thumb. Color.Empty leaves the track unfilled.</summary>
     [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public Color FillColor
@@ -126,7 +163,9 @@ internal sealed class ToolSlider : Control
         if (TrackBarRenderer.IsSupported) TrackBarRenderer.DrawHorizontalTrack(e.Graphics, track);
         else ControlPaint.DrawBorder3D(e.Graphics, track, Border3DStyle.Sunken);
         DrawFill(e.Graphics, track, thumb);
+        if (_showStops) DrawStops(e.Graphics);
         if (_roundThumb) DrawRoundThumb(e.Graphics, thumb);
+        else if (AppColors.IsCustom) DrawHighlightThumb(e.Graphics, thumb);
         else if (TrackBarRenderer.IsSupported)
             TrackBarRenderer.DrawBottomPointingThumb(e.Graphics, thumb, ThumbState());
         else DrawClassicThumb(e.Graphics, thumb);
@@ -144,6 +183,18 @@ internal sealed class ToolSlider : Control
         g.FillRectangle(brush, fill);
     }
 
+    /// <summary>The marks are at the thumb centers, and the thumb covers the mark of the current value.</summary>
+    private void DrawStops(Graphics g)
+    {
+        using var brush = new SolidBrush(Enabled ? SystemColors.ControlDarkDark : SystemColors.ControlDark);
+        var top = TrackCenterY + TRACK_HEIGHT / 2 + STOP_MARK_GAP;
+        for (var value = _minimum; value <= _maximum; value++)
+        {
+            var x = SliderGeometry.XOf(value, TrackLeft, TrackWidth, _minimum, _maximum);
+            g.FillRectangle(brush, x, top, 1, STOP_MARK_HEIGHT);
+        }
+    }
+
     /// <summary>
     /// A circle with a system border. The border takes the highlight color when the mouse is over the thumb or
     /// drags it.
@@ -154,26 +205,49 @@ internal sealed class ToolSlider : Control
         var smoothing = g.SmoothingMode;
         g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
         var face = !Enabled || _dragging ? SystemColors.ControlLight : SystemColors.Window;
-        var edge = !Enabled ? SystemColors.ControlDark : _dragging || _hot ? SystemColors.Highlight
+        var edge = !Enabled ? SystemColors.ControlDark : _dragging || _hot ? AppColors.Highlight
             : SystemColors.ControlDarkDark;
         using (var brush = new SolidBrush(face)) g.FillEllipse(brush, circle);
         using (var pen = new Pen(edge)) g.DrawEllipse(pen, circle);
         g.SmoothingMode = smoothing;
     }
 
-    /// <summary>A pentagon for systems without visual styles: a square body and a point at the bottom.</summary>
+    /// <summary>
+    /// The pointed thumb in the highlight color. Windows cannot draw it in another color. It is darker under the mouse
+    /// and lighter during a drag.
+    /// </summary>
+    private void DrawHighlightThumb(Graphics g, Rectangle thumb)
+    {
+        var color = !Enabled ? SystemColors.ControlDark
+            : _dragging ? HighlightColors.Mix(AppColors.Highlight, Color.White, THUMB_SHADE)
+            : _hot ? HighlightColors.Mix(AppColors.Highlight, Color.Black, THUMB_SHADE)
+            : AppColors.Highlight;
+        var points = PointedThumb(thumb);
+        using var brush = new SolidBrush(color);
+        using var pen = new Pen(color);
+        g.FillPolygon(brush, points);
+        g.DrawPolygon(pen, points);
+    }
+
+    /// <summary>The pointed thumb for systems without visual styles.</summary>
     private void DrawClassicThumb(Graphics g, Rectangle thumb)
+    {
+        var points = PointedThumb(thumb);
+        using var fill = new SolidBrush(Enabled ? SystemColors.Control : SystemColors.ControlLight);
+        g.FillPolygon(fill, points);
+        g.DrawPolygon(SystemPens.ControlDarkDark, points);
+    }
+
+    /// <summary>A pentagon: a square body and a point at the bottom.</summary>
+    private static Point[] PointedThumb(Rectangle thumb)
     {
         var tip = thumb.Bottom - 1;
         var shoulder = tip - thumb.Width / 2;
-        Point[] points =
+        return
         [
             new(thumb.Left, thumb.Top), new(thumb.Right - 1, thumb.Top), new(thumb.Right - 1, shoulder),
             new(thumb.Left + thumb.Width / 2, tip), new(thumb.Left, shoulder),
         ];
-        using var fill = new SolidBrush(Enabled ? SystemColors.Control : SystemColors.ControlLight);
-        g.FillPolygon(fill, points);
-        g.DrawPolygon(SystemPens.ControlDarkDark, points);
     }
 
     private TrackBarThumbState ThumbState() =>
@@ -186,10 +260,11 @@ internal sealed class ToolSlider : Control
     {
         base.OnMouseDown(e);
         if (e.Button != MouseButtons.Left) return;
-        Focus();
+        // The slider does not take the focus, so that the arrow keys keep their action in the window after a click.
         _dragging = true;
         Capture = true;
         Value = SliderGeometry.ValueAt(e.X, TrackLeft, TrackWidth, _minimum, _maximum);
+        ShowValueTip();
         Invalidate();
     }
 
@@ -198,7 +273,9 @@ internal sealed class ToolSlider : Control
         base.OnMouseMove(e);
         if (_dragging)
         {
+            var old = _value;
             Value = SliderGeometry.ValueAt(e.X, TrackLeft, TrackWidth, _minimum, _maximum);
+            if (_value != old) ShowValueTip();
             return;
         }
         var hot = ThumbBounds().Contains(e.Location);
@@ -210,10 +287,63 @@ internal sealed class ToolSlider : Control
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
+        Capture = false;
+        EndDrag();
+    }
+
+    /// <summary>A switch to another window also ends the drag.</summary>
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+        if (!Capture) EndDrag();
+    }
+
+    private void EndDrag()
+    {
         if (!_dragging) return;
         _dragging = false;
-        Capture = false;
+        HideValueTip();
         Invalidate();
+    }
+
+    private void ShowValueTip()
+    {
+        if (ValueText is null) return;
+        _wheelTipTimer?.Stop();
+        // Without the fade, the tooltip follows the thumb at once.
+        _valueTip ??= new ToolTip { UseAnimation = false, UseFading = false, ShowAlways = true };
+        _valueTip.Show(ValueText(_value), this, ThumbBounds().Left, -TOOLTIP_OFFSET * DeviceDpi / 96);
+    }
+
+    private void HideValueTip()
+    {
+        _wheelTipTimer?.Stop();
+        _valueTip?.Hide(this);
+    }
+
+    /// <summary>
+    /// The wheel has no end event, so a timer closes the tooltip. Each wheel step restarts the timer.
+    /// </summary>
+    private void ShowWheelTip()
+    {
+        ShowValueTip();
+        if (_dragging || ValueText is null) return;
+        if (_wheelTipTimer is null)
+        {
+            _wheelTipTimer = new System.Windows.Forms.Timer { Interval = WHEEL_TIP_MS };
+            _wheelTipTimer.Tick += (_, _) => HideValueTip();
+        }
+        _wheelTipTimer.Start();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _wheelTipTimer?.Dispose();
+            _valueTip?.Dispose();
+        }
+        base.Dispose(disposing);
     }
 
     protected override void OnMouseLeave(EventArgs e)
@@ -228,6 +358,7 @@ internal sealed class ToolSlider : Control
     {
         base.OnMouseWheel(e);
         Value += Math.Sign(e.Delta);
+        if (e.Delta != 0) ShowWheelTip();
     }
 
     protected override bool IsInputKey(Keys keyData) =>
