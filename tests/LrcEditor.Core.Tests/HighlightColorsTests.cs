@@ -26,6 +26,21 @@ public sealed class HighlightColorsTests
         Assert.True(tint.B > tint.R, "The tint keeps the hue of the highlight color.");
     }
 
+    [Theory]
+    [InlineData("#000080", "White")]
+    [InlineData("#0078D7", "White")]
+    [InlineData("#FFFF00", "Black")]
+    [InlineData("#FF8C00", "Black")]
+    [InlineData("#FFFFFF", "Black")]
+    [InlineData("#000000", "White")]
+    public void TextOn_IsReadable(string background, string text) =>
+        Assert.Equal(text, HighlightColors.TextOn(ColorTranslator.FromHtml(background)).Name);
+
+    [Fact]
+    public void Locked_IsDarkerThanHighlight() =>
+        Assert.Equal(Color.FromArgb(0, 60, 108).ToArgb(),
+            HighlightColors.Locked(Color.FromArgb(0, 120, 215)).ToArgb());
+
     [Fact]
     public void Played_IsBrighterThanHighlight() =>
         Assert.True(HighlightColors.Played(BLUE).GetBrightness() > BLUE.GetBrightness());
